@@ -6,7 +6,7 @@ MyRide is a Flutter Android telemetry and road-mapping app built with **Material
 
 - **Custom Material 3 Expressive Android App Icon**: Adaptive foreground/background launcher icon (`mipmap-anydpi-v26` + all legacy mipmap densities) featuring a teal speedometer arc, winding road, and coral-amber pothole pin.
 - **Start / Stop Ride Recording**: Shape-morphing Material 3 Expressive Start/Stop control with live elapsed timer, wakelock support, and one-tap **Flag Pothole** tagging while riding.
-- **Live Radial Speedometer & Battery Pill**: Animated radial speedometer (`km/h` or `mph`), peak/average speed, distance, GPS accuracy, and live **Battery %** status indicator.
+- **Live Radial Speedometer, Multi-Sensor Speed Engine & Battery Pill**: Animated radial speedometer (`km/h` or `mph`) powered by [`SpeedEstimator`](lib/services/speed_estimator.dart) supporting **GPS + IMU Fused** (tunnel-bridging complementary fusion), **IMU Only** (dead-reckoning with linear accelerometer + gyroscope ZUPT stillness reset), **GPS Only**, and **GPS Position Δ** (3D Haversine + barometer elevation), plus live GPS vs IMU vs Fused side-by-side speed comparison and **Battery %** status indicator.
 - **Configurable Sensor Capture (All Enabled by Default)**:
   - Accelerometer (`accel`, raw 3-axis `m/s²`)
   - Linear / User Acceleration (`user_accel`, gravity-removed shock & auto-bump detection)

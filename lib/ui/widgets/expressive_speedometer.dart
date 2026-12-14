@@ -4,9 +4,11 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../models/ride_settings.dart';
 import '../../services/hardware_sensor_channel.dart';
+import '../../services/speed_estimator.dart';
 
 /// Material 3 Expressive radial speedometer with spring-smoothed arc progress,
-/// tabular speed readout, GPS & battery status pills, and trip stat pills.
+/// tabular speed readout, GPS & battery status pills, multi-sensor speed
+/// comparison (GPS / IMU / Fused), and trip stat pills.
 class ExpressiveSpeedometer extends StatelessWidget {
   const ExpressiveSpeedometer({
     super.key,
@@ -17,6 +19,9 @@ class ExpressiveSpeedometer extends StatelessWidget {
     required this.speedUnit,
     required this.isRecording,
     required this.hasGpsFix,
+    this.speedEstimate = const SpeedEstimate(),
+    this.onCycleSpeedSource,
+    this.onZeroImu,
     this.gpsAccuracyMeters,
     this.elapsed = Duration.zero,
     this.battery,
@@ -29,6 +34,9 @@ class ExpressiveSpeedometer extends StatelessWidget {
   final SpeedUnit speedUnit;
   final bool isRecording;
   final bool hasGpsFix;
+  final SpeedEstimate speedEstimate;
+  final VoidCallback? onCycleSpeedSource;
+  final VoidCallback? onZeroImu;
   final double? gpsAccuracyMeters;
   final Duration elapsed;
   final BatteryStatus? battery;
@@ -41,6 +49,14 @@ class ExpressiveSpeedometer extends StatelessWidget {
     final currentSpeed = speedUnit.convertFromMps(speedMps);
     final peakSpeed = speedUnit.convertFromMps(maxSpeedMps);
     final avgSpeed = speedUnit.convertFromMps(avgSpeedMps);
+    final gpsCompareSpeed = speedUnit.convertFromMps(
+      speedEstimate.gpsDopplerSpeedMps > 0
+          ? speedEstimate.gpsDopplerSpeedMps
+          : speedEstimate.gpsDeltaSpeedMps,
+    );
+    final imuCompareSpeed = speedUnit.convertFromMps(speedEstimate.imuSpeedMps);
+    final fusedCompareSpeed =
+        speedUnit.convertFromMps(speedEstimate.fusedSpeedMps);
     final maxDialSpeed = speedUnit == SpeedUnit.kmh ? 140.0 : 90.0;
     final distanceDisplay = speedUnit == SpeedUnit.kmh
         ? '${(distanceMeters / 1000.0).toStringAsFixed(2)} km'
@@ -55,7 +71,7 @@ class ExpressiveSpeedometer extends StatelessWidget {
     return AnimatedContainer(
       duration: const Duration(milliseconds: 450),
       curve: Curves.easeOutCubic,
-      padding: const EdgeInsets.fromLTRB(20, 20, 20, 20),
+      padding: const EdgeInsets.fromLTRB(20, 20, 20, 18),
       decoration: BoxDecoration(
         color: containerColor,
         borderRadius: BorderRadius.circular(34),
@@ -119,15 +135,15 @@ class ExpressiveSpeedometer extends StatelessWidget {
               ),
             ],
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: 10),
           SizedBox(
-            height: 220,
+            height: 214,
             width: 240,
             child: TweenAnimationBuilder<double>(
               tween: Tween<double>(
                 end: (currentSpeed / maxDialSpeed).clamp(0.0, 1.0),
               ),
-              duration: const Duration(milliseconds: 350),
+              duration: const Duration(milliseconds: 280),
               curve: Curves.easeOutCubic,
               builder: (context, progress, child) {
                 return CustomPaint(
@@ -144,14 +160,14 @@ class ExpressiveSpeedometer extends StatelessWidget {
               },
               child: Center(
                 child: Padding(
-                  padding: const EdgeInsets.only(top: 16),
+                  padding: const EdgeInsets.only(top: 18),
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       Text(
                         currentSpeed.toStringAsFixed(0),
                         style: textTheme.displayLarge?.copyWith(
-                          fontSize: 66,
+                          fontSize: 64,
                           height: 1.0,
                           color: scheme.onSurface,
                         ),
@@ -160,7 +176,7 @@ class ExpressiveSpeedometer extends StatelessWidget {
                       Container(
                         padding: const EdgeInsets.symmetric(
                           horizontal: 12,
-                          vertical: 4,
+                          vertical: 3,
                         ),
                         decoration: ShapeDecoration(
                           color: scheme.surface.withValues(alpha: 0.8),
@@ -171,6 +187,43 @@ class ExpressiveSpeedometer extends StatelessWidget {
                           style: textTheme.labelLarge?.copyWith(
                             color: scheme.primary,
                             letterSpacing: 0.6,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Material(
+                        color: speedEstimate.isBridgingGpsDropout
+                            ? scheme.tertiaryContainer
+                            : scheme.secondaryContainer.withValues(alpha: 0.85),
+                        shape: const StadiumBorder(),
+                        clipBehavior: Clip.antiAlias,
+                        child: InkWell(
+                          onTap: onCycleSpeedSource,
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 4,
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  speedEstimate.mode == SpeedSourceMode.imu
+                                      ? Icons.sensors_rounded
+                                      : Icons.auto_awesome_rounded,
+                                  size: 13,
+                                  color: scheme.onSecondaryContainer,
+                                ),
+                                const SizedBox(width: 4),
+                                Text(
+                                  speedEstimate.activeSourceLabel,
+                                  style: textTheme.labelSmall?.copyWith(
+                                    fontWeight: FontWeight.w800,
+                                    color: scheme.onSecondaryContainer,
+                                  ),
+                                ),
+                              ],
+                            ),
                           ),
                         ),
                       ),
@@ -206,6 +259,55 @@ class ExpressiveSpeedometer extends StatelessWidget {
                 ),
               ),
             ],
+          ),
+          const SizedBox(height: 8),
+          // Live multi-sensor speed breakdown (GPS vs IMU vs Fused)
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            decoration: BoxDecoration(
+              color: scheme.surface.withValues(alpha: 0.72),
+              borderRadius: BorderRadius.circular(18),
+            ),
+            child: Row(
+              children: [
+                Expanded(
+                  child: _SensorSpeedChip(
+                    label: 'GPS',
+                    value: gpsCompareSpeed.toStringAsFixed(1),
+                    highlighted: speedEstimate.mode == SpeedSourceMode.gps ||
+                        speedEstimate.mode == SpeedSourceMode.gpsDelta,
+                  ),
+                ),
+                Expanded(
+                  child: _SensorSpeedChip(
+                    label: 'IMU',
+                    value: imuCompareSpeed.toStringAsFixed(1),
+                    highlighted: speedEstimate.mode == SpeedSourceMode.imu,
+                  ),
+                ),
+                Expanded(
+                  child: _SensorSpeedChip(
+                    label: 'FUSED',
+                    value: fusedCompareSpeed.toStringAsFixed(1),
+                    highlighted: speedEstimate.mode == SpeedSourceMode.fused,
+                  ),
+                ),
+                if (speedEstimate.mode == SpeedSourceMode.imu &&
+                    onZeroImu != null)
+                  SizedBox(
+                    height: 28,
+                    child: TextButton(
+                      style: TextButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                        minimumSize: Size.zero,
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
+                      onPressed: onZeroImu,
+                      child: const Text('Zero'),
+                    ),
+                  ),
+              ],
+            ),
           ),
         ],
       ),
@@ -321,6 +423,48 @@ class _MetricPill extends StatelessWidget {
                   ),
                 ],
               ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _SensorSpeedChip extends StatelessWidget {
+  const _SensorSpeedChip({
+    required this.label,
+    required this.value,
+    required this.highlighted,
+  });
+
+  final String label;
+  final String value;
+  final bool highlighted;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    return FittedBox(
+      fit: BoxFit.scaleDown,
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.center,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            '$label ',
+            style: textTheme.labelSmall?.copyWith(
+              color: highlighted ? scheme.primary : scheme.onSurfaceVariant,
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+          Text(
+            value,
+            style: textTheme.labelMedium?.copyWith(
+              color: highlighted ? scheme.primary : scheme.onSurface,
+              fontWeight: highlighted ? FontWeight.w800 : FontWeight.w600,
+              fontFeatures: const [FontFeature.tabularFigures()],
             ),
           ),
         ],

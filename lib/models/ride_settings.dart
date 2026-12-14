@@ -1,6 +1,9 @@
 import 'dart:convert';
 
 import 'sensor_type.dart';
+import 'speed_source_mode.dart';
+
+export 'speed_source_mode.dart';
 
 enum SpeedUnit {
   kmh('km/h', 3.6),
@@ -61,6 +64,7 @@ class RideSettings {
     this.imuSamplingHz = 50,
     this.gpsAccuracy = GpsAccuracyPreset.bestForNavigation,
     this.speedUnit = SpeedUnit.kmh,
+    this.speedSourceMode = SpeedSourceMode.fused,
     this.vehicleType = VehicleType.motorcycle,
     this.mountPosition = MountPosition.handlebar,
     this.keepScreenAwake = true,
@@ -87,6 +91,9 @@ class RideSettings {
 
   /// Display speed unit (raw storage always stores SI m/s).
   final SpeedUnit speedUnit;
+
+  /// Sensor method used to drive speedometer & live speed telemetry.
+  final SpeedSourceMode speedSourceMode;
 
   /// Vehicle context metadata attached to each recorded ride session.
   final VehicleType vehicleType;
@@ -130,6 +137,7 @@ class RideSettings {
     int? imuSamplingHz,
     GpsAccuracyPreset? gpsAccuracy,
     SpeedUnit? speedUnit,
+    SpeedSourceMode? speedSourceMode,
     VehicleType? vehicleType,
     MountPosition? mountPosition,
     bool? keepScreenAwake,
@@ -145,6 +153,7 @@ class RideSettings {
       imuSamplingHz: imuSamplingHz ?? this.imuSamplingHz,
       gpsAccuracy: gpsAccuracy ?? this.gpsAccuracy,
       speedUnit: speedUnit ?? this.speedUnit,
+      speedSourceMode: speedSourceMode ?? this.speedSourceMode,
       vehicleType: vehicleType ?? this.vehicleType,
       mountPosition: mountPosition ?? this.mountPosition,
       keepScreenAwake: keepScreenAwake ?? this.keepScreenAwake,
@@ -158,11 +167,12 @@ class RideSettings {
   }
 
   Map<String, dynamic> toJson() => {
-        'settingsSchemaVersion': 2,
+        'settingsSchemaVersion': 3,
         'enabledSensors': enabledSensors.map((s) => s.storageKey).toList(),
         'imuSamplingHz': imuSamplingHz,
         'gpsAccuracy': gpsAccuracy.name,
         'speedUnit': speedUnit.name,
+        'speedSourceMode': speedSourceMode.name,
         'vehicleType': vehicleType.name,
         'mountPosition': mountPosition.name,
         'keepScreenAwake': keepScreenAwake,
@@ -185,8 +195,6 @@ class RideSettings {
           .map(SensorKind.fromStorageKey)
           .whereType<SensorKind>()
           .toSet();
-      // Auto-enable newly introduced sensors (like battery) when upgrading from v0.1.x
-      // only if the user previously had all earlier sensors enabled.
       if (json['settingsSchemaVersion'] == null &&
           sensors.length >= SensorKind.values.length - 1) {
         sensors.add(SensorKind.battery);
@@ -205,6 +213,10 @@ class RideSettings {
       speedUnit: SpeedUnit.values.firstWhere(
         (e) => e.name == json['speedUnit'],
         orElse: () => SpeedUnit.kmh,
+      ),
+      speedSourceMode: SpeedSourceMode.values.firstWhere(
+        (e) => e.name == json['speedSourceMode'],
+        orElse: () => SpeedSourceMode.fused,
       ),
       vehicleType: VehicleType.values.firstWhere(
         (e) => e.name == json['vehicleType'],

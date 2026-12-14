@@ -68,9 +68,12 @@ void main() {
       await tester.pumpWidget(MyRideApp(controller: controller));
       await tester.pumpAndSettle();
 
-      // Main cockpit shows Speedometer, Battery %, and Start Ride button above the fold
+      // Main cockpit shows Speedometer, Battery %, multi-sensor speed strip, and Start Ride button
       expect(find.text('km/h'), findsWidgets);
       expect(find.text('88%'), findsOneWidget);
+      expect(find.text('Fused • Waiting'), findsOneWidget);
+      expect(find.text('IMU '), findsOneWidget);
+      expect(find.text('FUSED '), findsOneWidget);
       expect(find.text('START RIDE'), findsOneWidget);
       expect(
         find.text(
@@ -78,6 +81,18 @@ void main() {
         ),
         findsOneWidget,
       );
+
+      // Tap speed source pill twice: Fused -> GPS -> IMU (revealing Zero button)
+      await tester.tap(find.text('Fused • Waiting'));
+      await tester.pump();
+      await tester.tap(find.text('GPS Δ'));
+      await tester.pump();
+      expect(find.text('Zero'), findsOneWidget);
+      // Cycle back to Fused
+      await tester.tap(find.text('IMU • ZUPT Still'));
+      await tester.pump();
+      await tester.tap(find.text('GPS Position Δ'));
+      await tester.pump();
 
       // Tap START RIDE -> morphs to STOP RIDE + POTHOLE button
       await tester.tap(find.text('START RIDE'));

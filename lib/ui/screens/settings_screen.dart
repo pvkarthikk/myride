@@ -257,6 +257,34 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ),
                   const SizedBox(height: 16),
                   Text(
+                    'Speed Detection Method',
+                    style: textTheme.titleSmall?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    settings.speedSourceMode.description,
+                    style: textTheme.bodySmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      for (final mode in SpeedSourceMode.values)
+                        ChoiceChip(
+                          label: Text(mode.label),
+                          selected: settings.speedSourceMode == mode,
+                          onSelected: (_) =>
+                              controller.setSpeedSourceMode(mode),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 16),
+                  Text(
                     'Vehicle Type',
                     style: textTheme.titleSmall?.copyWith(
                       fontWeight: FontWeight.w700,

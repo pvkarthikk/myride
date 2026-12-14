@@ -21,6 +21,7 @@ import '../storage/telemetry_exporter.dart';
 import 'hardware_sensor_channel.dart';
 import 'offline_tile_manager.dart';
 import 'osm_map_service.dart';
+import 'speed_estimator.dart';
 
 class Vector3Reading {
   const Vector3Reading(this.x, this.y, this.z);
@@ -40,6 +41,7 @@ class LiveTelemetryState {
     this.maxSpeedMps = 0,
     this.avgSpeedMps = 0,
     this.distanceMeters = 0,
+    this.speedEstimate = const SpeedEstimate(),
     this.latitude,
     this.longitude,
     this.altitudeMeters,
@@ -69,6 +71,7 @@ class LiveTelemetryState {
   final double maxSpeedMps;
   final double avgSpeedMps;
   final double distanceMeters;
+  final SpeedEstimate speedEstimate;
   final double? latitude;
   final double? longitude;
   final double? altitudeMeters;
@@ -113,6 +116,7 @@ class RideRecorderController extends ChangeNotifier {
   static const Duration _flushInterval = Duration(milliseconds: 400);
   static const Duration _uiThrottleInterval = Duration(milliseconds: 100);
   static const Duration _batteryPollInterval = Duration(seconds: 15);
+  static const int _speedSampleIntervalUs = 500000; // Log speed_est at 2 Hz
   static const int _autoBumpCooldownUs = 750000; // 750ms debounce
 
   final TelemetryDatabase _database;
@@ -122,6 +126,7 @@ class RideRecorderController extends ChangeNotifier {
   final bool enablePlatformStreams;
   late final OfflineTileManager _tileManager;
   late final TelemetryExporter _exporter;
+  final SpeedEstimator _speedEstimator = SpeedEstimator();
   final Uuid _uuid = const Uuid();
 
   RideSettings _settings = RideSettings.defaults();
@@ -141,6 +146,9 @@ class RideRecorderController extends ChangeNotifier {
   double _currentSpeedMps = 0;
   double _maxSpeedMps = 0;
   double _distanceMeters = 0;
+  SpeedEstimate _speedEstimate = const SpeedEstimate();
+  int _lastSpeedLogUs = 0;
+  int? _lastImuDistanceTsUs;
   double? _latitude;
   double? _longitude;
   double? _altitudeMeters;
@@ -171,6 +179,7 @@ class RideRecorderController extends ChangeNotifier {
   bool _isFlushing = false;
   final List<StreamSubscription<dynamic>> _activeSubscriptions = [];
   StreamSubscription<Position>? _previewGpsSubscription;
+  final List<StreamSubscription<dynamic>> _previewImuSubscriptions = [];
   Timer? _flushTimer;
   Timer? _clockTimer;
   Timer? _batteryTimer;
@@ -179,6 +188,7 @@ class RideRecorderController extends ChangeNotifier {
   TelemetryDatabase get database => _database;
   TelemetryExporter get exporter => _exporter;
   OfflineTileManager get tileManager => _tileManager;
+  SpeedEstimator get speedEstimator => _speedEstimator;
   RideSettings get settings => _settings;
   HardwareInventory get hardwareInventory => _hardwareInventory;
   StorageStats? get storageStats => _storageStats;
@@ -200,6 +210,7 @@ class RideRecorderController extends ChangeNotifier {
       maxSpeedMps: _maxSpeedMps,
       avgSpeedMps: avgSpeedMps,
       distanceMeters: _distanceMeters,
+      speedEstimate: _speedEstimate,
       latitude: _latitude,
       longitude: _longitude,
       altitudeMeters: _altitudeMeters,
@@ -226,6 +237,8 @@ class RideRecorderController extends ChangeNotifier {
   Future<void> initialize() async {
     if (_initialized) return;
     _settings = await _settingsRepository.load();
+    _speedEstimator.mode = _settings.speedSourceMode;
+    _speedEstimate = _speedEstimator.currentEstimate;
     if (enablePlatformStreams) {
       _hardwareInventory = await _hardwareChannel.fetchInventory();
       await _pollBattery(recordSample: false);
@@ -318,8 +331,30 @@ class RideRecorderController extends ChangeNotifier {
   }
 
   Future<void> updateSettings(RideSettings updated) async {
+    final modeChanged = updated.speedSourceMode != _settings.speedSourceMode;
     _settings = updated;
+    _speedEstimator.mode = updated.speedSourceMode;
+    _speedEstimate = _speedEstimator.currentEstimate;
+    _currentSpeedMps = _speedEstimate.activeSpeedMps;
     await _settingsRepository.save(updated);
+    notifyListeners();
+    if (modeChanged && !_isRecording && enablePlatformStreams) {
+      unawaited(_tryStartPassiveSpeedometer());
+    }
+  }
+
+  Future<void> setSpeedSourceMode(SpeedSourceMode mode) async {
+    await updateSettings(_settings.copyWith(speedSourceMode: mode));
+  }
+
+  Future<void> cycleSpeedSourceMode() async {
+    await setSpeedSourceMode(_settings.speedSourceMode.next);
+  }
+
+  void zeroImuSpeed() {
+    _speedEstimator.zeroImuSpeed();
+    _speedEstimate = _speedEstimator.currentEstimate;
+    _currentSpeedMps = _speedEstimate.activeSpeedMps;
     notifyListeners();
   }
 
@@ -348,8 +383,60 @@ class RideRecorderController extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> _stopPassivePreviewStreams() async {
+    await _previewGpsSubscription?.cancel();
+    _previewGpsSubscription = null;
+    for (final sub in _previewImuSubscriptions) {
+      await sub.cancel();
+    }
+    _previewImuSubscriptions.clear();
+  }
+
   Future<void> _tryStartPassiveSpeedometer() async {
-    if (_isRecording || !_settings.isSensorEnabled(SensorKind.gps)) return;
+    if (_isRecording) return;
+    await _stopPassivePreviewStreams();
+
+    // Lightweight 20 Hz IMU preview when using IMU or Fused speed mode
+    final needsImu = _settings.speedSourceMode == SpeedSourceMode.imu ||
+        _settings.speedSourceMode == SpeedSourceMode.fused;
+    if (needsImu && _settings.isSensorEnabled(SensorKind.userAccelerometer)) {
+      const previewPeriod = Duration(milliseconds: 50);
+      _previewImuSubscriptions.add(
+        userAccelerometerEventStream(samplingPeriod: previewPeriod).listen(
+          (event) {
+            if (_isRecording) return;
+            _userAccel = Vector3Reading(event.x, event.y, event.z);
+            _speedEstimate = _speedEstimator.onLinearAccelerationSample(
+              x: event.x,
+              y: event.y,
+              z: event.z,
+              timestampUs: event.timestamp.microsecondsSinceEpoch,
+            );
+            _currentSpeedMps = _speedEstimate.activeSpeedMps;
+            _notifyThrottled();
+          },
+          onError: (_) {},
+        ),
+      );
+      if (_settings.isSensorEnabled(SensorKind.gyroscope)) {
+        _previewImuSubscriptions.add(
+          gyroscopeEventStream(samplingPeriod: previewPeriod).listen(
+            (event) {
+              if (_isRecording) return;
+              _gyro = Vector3Reading(event.x, event.y, event.z);
+              _speedEstimator.onGyroscopeSample(
+                x: event.x,
+                y: event.y,
+                z: event.z,
+              );
+            },
+            onError: (_) {},
+          ),
+        );
+      }
+    }
+
+    if (!_settings.isSensorEnabled(SensorKind.gps)) return;
     try {
       final serviceEnabled = await Geolocator.isLocationServiceEnabled();
       if (!serviceEnabled) return;
@@ -358,7 +445,6 @@ class RideRecorderController extends ChangeNotifier {
           permission != LocationPermission.always) {
         return;
       }
-      await _previewGpsSubscription?.cancel();
       _previewGpsSubscription = Geolocator.getPositionStream(
         locationSettings: const LocationSettings(
           accuracy: LocationAccuracy.high,
@@ -367,12 +453,20 @@ class RideRecorderController extends ChangeNotifier {
       ).listen(
         (pos) {
           if (_isRecording) return;
-          _currentSpeedMps = pos.speed < 0 ? 0.0 : pos.speed;
           _latitude = pos.latitude;
           _longitude = pos.longitude;
           _altitudeMeters = pos.altitude;
           _headingDegrees = pos.heading;
           _gpsAccuracyMeters = pos.accuracy;
+          _speedEstimate = _speedEstimator.onGpsSample(
+            latitude: pos.latitude,
+            longitude: pos.longitude,
+            altitudeMeters: pos.altitude,
+            speedMps: pos.speed < 0 ? 0.0 : pos.speed,
+            accuracyMeters: pos.accuracy,
+            timestampUs: pos.timestamp.microsecondsSinceEpoch,
+          );
+          _currentSpeedMps = _speedEstimate.activeSpeedMps;
           _notifyThrottled();
         },
         onError: (_) {},
@@ -441,8 +535,7 @@ class RideRecorderController extends ChangeNotifier {
         return false;
       }
 
-      await _previewGpsSubscription?.cancel();
-      _previewGpsSubscription = null;
+      await _stopPassivePreviewStreams();
 
       if (enablePlatformStreams) {
         await _pollBattery(recordSample: false);
@@ -473,11 +566,19 @@ class RideRecorderController extends ChangeNotifier {
           'auto_detect_bumps': _settings.autoDetectBumps,
           'bump_threshold_g': _settings.bumpThresholdG,
           'gps_accuracy_preset': _settings.gpsAccuracy.name,
+          'speed_source_mode': _settings.speedSourceMode.name,
           'battery_start_pct': ?_batteryStartPct,
         },
       );
 
       await _database.createSession(session);
+
+      _speedEstimator
+        ..reset()
+        ..mode = _settings.speedSourceMode;
+      _speedEstimate = _speedEstimator.currentEstimate;
+      _lastSpeedLogUs = 0;
+      _lastImuDistanceTsUs = null;
 
       _activeSessionId = sessionId;
       _sessionStartedAtMs = nowMs;
@@ -586,6 +687,19 @@ class RideRecorderController extends ChangeNotifier {
             if (bumpG > _peakBumpG) _peakBumpG = bumpG;
 
             final tsUs = event.timestamp.microsecondsSinceEpoch;
+            final est = _speedEstimator.onLinearAccelerationSample(
+              x: event.x,
+              y: event.y,
+              z: event.z,
+              timestampUs: tsUs,
+            );
+            _applySpeedEstimate(
+              est,
+              sessionId: sessionId,
+              timestampUs: tsUs,
+              fromImu: true,
+            );
+
             _enqueueSample(
               SensorSample(
                 sessionId: sessionId,
@@ -617,6 +731,11 @@ class RideRecorderController extends ChangeNotifier {
           (event) {
             final reading = Vector3Reading(event.x, event.y, event.z);
             _gyro = reading;
+            _speedEstimator.onGyroscopeSample(
+              x: event.x,
+              y: event.y,
+              z: event.z,
+            );
             _enqueueSample(
               SensorSample(
                 sessionId: sessionId,
@@ -664,6 +783,7 @@ class RideRecorderController extends ChangeNotifier {
         barometerEventStream(samplingPeriod: samplingPeriod).listen(
           (event) {
             _pressureHpa = event.pressure;
+            _speedEstimator.onBarometerSample(pressureHpa: event.pressure);
             _enqueueSample(
               SensorSample(
                 sessionId: sessionId,
@@ -709,9 +829,8 @@ class RideRecorderController extends ChangeNotifier {
       _activeSubscriptions.add(
         Geolocator.getPositionStream(locationSettings: locationSettings).listen(
           (pos) {
-            final speedMps = pos.speed < 0 ? 0.0 : pos.speed;
-            _currentSpeedMps = speedMps;
-            if (speedMps > _maxSpeedMps) _maxSpeedMps = speedMps;
+            final rawSpeedMps = pos.speed < 0 ? 0.0 : pos.speed;
+            final tsUs = pos.timestamp.microsecondsSinceEpoch;
 
             if (_lastRecordedPosition != null) {
               final delta = Geolocator.distanceBetween(
@@ -733,15 +852,30 @@ class RideRecorderController extends ChangeNotifier {
             _gpsAccuracyMeters = pos.accuracy;
             _liveTrackPoints.add(LatLng(pos.latitude, pos.longitude));
 
+            final est = _speedEstimator.onGpsSample(
+              latitude: pos.latitude,
+              longitude: pos.longitude,
+              altitudeMeters: pos.altitude,
+              speedMps: rawSpeedMps,
+              accuracyMeters: pos.accuracy,
+              timestampUs: tsUs,
+            );
+            _applySpeedEstimate(
+              est,
+              sessionId: sessionId,
+              timestampUs: tsUs,
+              fromImu: false,
+            );
+
             _enqueueSample(
               SensorSample(
                 sessionId: sessionId,
-                timestampUs: pos.timestamp.microsecondsSinceEpoch,
+                timestampUs: tsUs,
                 sensorType: SensorKind.gps.storageKey,
                 v0: pos.latitude,
                 v1: pos.longitude,
                 v2: pos.altitude,
-                v3: speedMps,
+                v3: rawSpeedMps,
                 accuracy: pos.accuracy,
                 extra: {
                   'heading': pos.heading,
@@ -753,6 +887,59 @@ class RideRecorderController extends ChangeNotifier {
             );
           },
           onError: (Object err) => _recordSensorError(SensorKind.gps, err),
+        ),
+      );
+    }
+  }
+
+  void _applySpeedEstimate(
+    SpeedEstimate est, {
+    required String sessionId,
+    required int timestampUs,
+    required bool fromImu,
+  }) {
+    _speedEstimate = est;
+    _currentSpeedMps = est.activeSpeedMps;
+    if (_currentSpeedMps > _maxSpeedMps) {
+      _maxSpeedMps = _currentSpeedMps;
+    }
+
+    // In pure IMU mode (or when GPS is disabled), integrate distance from IMU velocity.
+    if (fromImu &&
+        (_settings.speedSourceMode == SpeedSourceMode.imu ||
+            !_settings.isSensorEnabled(SensorKind.gps))) {
+      final prev = _lastImuDistanceTsUs;
+      _lastImuDistanceTsUs = timestampUs;
+      if (prev != null && timestampUs > prev) {
+        final dt = (timestampUs - prev) / 1000000.0;
+        if (dt > 0 && dt <= 1.0 && !est.isStationary) {
+          _distanceMeters += est.activeSpeedMps * dt;
+        }
+      }
+    }
+
+    // Log fused/IMU/GPS speed comparison sample at ~2 Hz into polymorphic sensor_samples.
+    if (_isRecording &&
+        timestampUs - _lastSpeedLogUs >= _speedSampleIntervalUs) {
+      _lastSpeedLogUs = timestampUs;
+      _enqueueSample(
+        SensorSample(
+          sessionId: sessionId,
+          timestampUs: timestampUs,
+          sensorType: 'speed_est',
+          v0: est.activeSpeedMps,
+          v1: est.fusedSpeedMps,
+          v2: est.imuSpeedMps,
+          v3: est.gpsDopplerSpeedMps > 0
+              ? est.gpsDopplerSpeedMps
+              : est.gpsDeltaSpeedMps,
+          accuracy: est.confidence,
+          extra: {
+            'mode': est.mode.name,
+            'source': est.activeSourceLabel,
+            'gps_delta_mps': est.gpsDeltaSpeedMps,
+            'stationary': est.isStationary,
+          },
         ),
       );
     }
@@ -931,6 +1118,7 @@ class RideRecorderController extends ChangeNotifier {
             'auto_detect_bumps': _settings.autoDetectBumps,
             'bump_threshold_g': _settings.bumpThresholdG,
             'gps_accuracy_preset': _settings.gpsAccuracy.name,
+            'speed_source_mode': _settings.speedSourceMode.name,
             'battery_start_pct': ?_batteryStartPct,
             'battery_end_pct': ?endBatteryPct,
             'battery_drain_pct': ?drainPct,
@@ -970,6 +1158,9 @@ class RideRecorderController extends ChangeNotifier {
       unawaited(sub.cancel());
     }
     unawaited(_previewGpsSubscription?.cancel());
+    for (final sub in _previewImuSubscriptions) {
+      unawaited(sub.cancel());
+    }
     if (_ownsTileManager) {
       _tileManager.dispose();
     }
