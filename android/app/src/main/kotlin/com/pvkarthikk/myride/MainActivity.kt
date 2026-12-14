@@ -1,8 +1,11 @@
 package com.pvkarthikk.myride
 
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.hardware.Sensor
 import android.hardware.SensorManager
+import android.os.BatteryManager
 import android.os.Build
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -26,9 +29,67 @@ class MainActivity : FlutterActivity() {
                             result.error("SENSOR_ERROR", e.message, null)
                         }
                     }
+                    "getBatteryStatus" -> {
+                        try {
+                            result.success(readBatteryStatus())
+                        } catch (e: Exception) {
+                            result.error("BATTERY_ERROR", e.message, null)
+                        }
+                    }
                     else -> result.notImplemented()
                 }
             }
+    }
+
+    private fun readBatteryStatus(): Map<String, Any?> {
+        val intentFilter = IntentFilter(Intent.ACTION_BATTERY_CHANGED)
+        val batteryIntent = registerReceiver(null, intentFilter)
+
+        val level = batteryIntent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+        val scale = batteryIntent?.getIntExtra(BatteryManager.EXTRA_SCALE, -1) ?: -1
+        val statusCode = batteryIntent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
+        val tempTenths = batteryIntent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE)
+            ?: Int.MIN_VALUE
+        val voltageMv = batteryIntent?.getIntExtra(BatteryManager.EXTRA_VOLTAGE, -1) ?: -1
+
+        var percentage: Int? = if (level >= 0 && scale > 0) {
+            ((level * 100f) / scale.toFloat()).toInt().coerceIn(0, 100)
+        } else {
+            null
+        }
+
+        if (percentage == null) {
+            val bm = getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
+            val cap = bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+            if (cap != null && cap in 0..100) {
+                percentage = cap
+            }
+        }
+
+        val status = when (statusCode) {
+            BatteryManager.BATTERY_STATUS_CHARGING -> "charging"
+            BatteryManager.BATTERY_STATUS_DISCHARGING -> "discharging"
+            BatteryManager.BATTERY_STATUS_FULL -> "full"
+            BatteryManager.BATTERY_STATUS_NOT_CHARGING -> "not_charging"
+            else -> "unknown"
+        }
+
+        val isCharging = statusCode == BatteryManager.BATTERY_STATUS_CHARGING ||
+            statusCode == BatteryManager.BATTERY_STATUS_FULL
+
+        val temperatureC: Double? = if (tempTenths != Int.MIN_VALUE) {
+            tempTenths / 10.0
+        } else {
+            null
+        }
+
+        return mapOf(
+            "percentage" to percentage,
+            "isCharging" to isCharging,
+            "status" to status,
+            "temperatureC" to temperatureC,
+            "voltageMv" to if (voltageMv > 0) voltageMv else null,
+        )
     }
 
     private fun buildHardwareInventory(): Map<String, Any?> {
@@ -57,6 +118,7 @@ class MainActivity : FlutterActivity() {
             "magnetometer" to (sensorManager.getDefaultSensor(Sensor.TYPE_MAGNETIC_FIELD) != null),
             "barometer" to (sensorManager.getDefaultSensor(Sensor.TYPE_PRESSURE) != null),
             "gps" to packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_LOCATION_GPS),
+            "battery" to true,
         )
 
         val device = mapOf(

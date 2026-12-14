@@ -1,8 +1,10 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:path/path.dart' as p;
 import 'package:sqflite/sqflite.dart';
 
+import '../models/offline_map_region.dart';
 import '../models/ride_event.dart';
 import '../models/ride_session.dart';
 import '../models/sensor_sample.dart';
@@ -26,17 +28,18 @@ class StorageStats {
 }
 
 /// Scalable SQLite telemetry database for ride sessions, high-frequency IMU/GPS
-/// sensor samples, and road-anomaly events.
+/// sensor samples, road-anomaly events, and offline OpenStreetMap regions.
 ///
 /// Scalability principles:
 /// 1. Polymorphic `sensor_samples` table keyed by `sensor_type TEXT` with 4 fast
 ///    indexed REAL columns (`v0..v3`), `accuracy`, and overflow `extra_json`.
-///    Adding new sensor types requires ZERO schema migrations.
+///    Adding new sensor types (e.g. `battery`) requires ZERO schema migrations.
 /// 2. `ride_sessions` carries `device_info_json`, `osm_metadata_json` (for
-///    Phase 2 OpenStreetMap matching), and `extra_json`.
+///    Phase 2 OpenStreetMap matching & bounds), and `extra_json`.
 /// 3. `ride_events` decouples manual/auto pothole detections and future OSM
 ///    road annotations from raw high-frequency streams.
-/// 4. WAL mode + transactional batch writes sustain 50–100+ Hz multi-sensor
+/// 4. `offline_map_regions` (v2) tracks downloaded OpenStreetMap offline tiles.
+/// 5. WAL mode + transactional batch writes sustain 50–100+ Hz multi-sensor
 ///    capture with minimal UI jank and crash safety.
 class TelemetryDatabase {
   TelemetryDatabase({
@@ -44,7 +47,7 @@ class TelemetryDatabase {
     this.databasePathOverride,
   });
 
-  static const int schemaVersion = 1;
+  static const int schemaVersion = 2;
   static const String databaseFileName = 'myride_telemetry.db';
 
   final DatabaseFactory? databaseFactoryOverride;
@@ -145,6 +148,8 @@ class TelemetryDatabase {
       );
     ''');
 
+    await _createOfflineMapRegionsTable(db);
+
     await db.execute('''
       CREATE INDEX idx_samples_session_ts
       ON sensor_samples (session_id, timestamp_us);
@@ -170,9 +175,28 @@ class TelemetryDatabase {
     });
   }
 
+  Future<void> _createOfflineMapRegionsTable(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS offline_map_regions (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        min_lat REAL NOT NULL,
+        max_lat REAL NOT NULL,
+        min_lng REAL NOT NULL,
+        max_lng REAL NOT NULL,
+        min_zoom INTEGER NOT NULL,
+        max_zoom INTEGER NOT NULL,
+        tile_count INTEGER NOT NULL DEFAULT 0,
+        size_bytes INTEGER NOT NULL DEFAULT 0,
+        downloaded_at_ms INTEGER NOT NULL
+      );
+    ''');
+  }
+
   Future<void> _onUpgrade(Database db, int oldVersion, int newVersion) async {
-    // Reserved for future additive migrations (e.g., Phase 2 OSM road segments
-    // cache table, ML inference runs table, or cloud sync state).
+    if (oldVersion < 2) {
+      await _createOfflineMapRegionsTable(db);
+    }
     await db.insert(
       'schema_meta',
       {'key': 'schema_version', 'value': '$newVersion'},
@@ -198,6 +222,8 @@ class TelemetryDatabase {
     required int eventCount,
     int? endedAtMs,
     String? status,
+    Map<String, dynamic>? osmMetadata,
+    Map<String, dynamic>? extra,
   }) async {
     final db = await database;
     final values = <String, Object?>{
@@ -208,6 +234,8 @@ class TelemetryDatabase {
       'event_count': eventCount,
       'ended_at_ms': ?endedAtMs,
       'status': ?status,
+      if (osmMetadata != null) 'osm_metadata_json': jsonEncode(osmMetadata),
+      if (extra != null) 'extra_json': jsonEncode(extra),
     };
     await db.update(
       'ride_sessions',
@@ -349,6 +377,33 @@ class TelemetryDatabase {
       sessionCount: sessionCount,
       totalSamples: sampleCount,
       totalEvents: eventCount,
+    );
+  }
+
+  Future<void> saveOfflineMapRegion(OfflineMapRegion region) async {
+    final db = await database;
+    await db.insert(
+      'offline_map_regions',
+      region.toDbMap(),
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  Future<List<OfflineMapRegion>> getOfflineMapRegions() async {
+    final db = await database;
+    final rows = await db.query(
+      'offline_map_regions',
+      orderBy: 'downloaded_at_ms DESC',
+    );
+    return rows.map(OfflineMapRegion.fromDbMap).toList();
+  }
+
+  Future<void> deleteOfflineMapRegion(String regionId) async {
+    final db = await database;
+    await db.delete(
+      'offline_map_regions',
+      where: 'id = ?',
+      whereArgs: [regionId],
     );
   }
 

@@ -58,6 +58,15 @@ enum SensorKind {
     description: 'Latitude, longitude, altitude, speed, heading & accuracy',
     unit: 'deg / m/s',
     category: SensorCategory.location,
+  ),
+  battery(
+    storageKey: 'battery',
+    hardwareKey: 'battery',
+    label: 'Battery & Thermal',
+    shortLabel: 'Battery',
+    description: 'Battery percentage, charging state, voltage & phone thermal telemetry',
+    unit: '% / °C',
+    category: SensorCategory.device,
   );
 
   const SensorKind({
@@ -91,7 +100,8 @@ enum SensorKind {
 enum SensorCategory {
   imu('IMU & Motion'),
   location('Location & Speed'),
-  environment('Environment');
+  environment('Environment'),
+  device('Device Health');
 
   const SensorCategory(this.label);
   final String label;

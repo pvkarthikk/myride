@@ -68,6 +68,8 @@ class RideSettings {
     this.bumpThresholdG = 1.8,
     this.riderNotes = '',
     this.themePreference = AppThemePreference.system,
+    this.offlineMapMode = false,
+    this.autoCacheViewedTiles = true,
   });
 
   factory RideSettings.defaults() => RideSettings(
@@ -107,6 +109,13 @@ class RideSettings {
   /// Light, Dark, or System Material 3 Expressive theme.
   final AppThemePreference themePreference;
 
+  /// When enabled, OpenStreetMap uses ONLY locally downloaded/cached tiles
+  /// with zero network traffic.
+  final bool offlineMapMode;
+
+  /// Automatically saves online tiles viewed on the map for offline reuse.
+  final bool autoCacheViewedTiles;
+
   Duration get imuSamplingPeriod => Duration(
         microseconds: (1000000 / imuSamplingHz.clamp(5, 200)).round(),
       );
@@ -128,6 +137,8 @@ class RideSettings {
     double? bumpThresholdG,
     String? riderNotes,
     AppThemePreference? themePreference,
+    bool? offlineMapMode,
+    bool? autoCacheViewedTiles,
   }) {
     return RideSettings(
       enabledSensors: enabledSensors ?? this.enabledSensors,
@@ -141,10 +152,13 @@ class RideSettings {
       bumpThresholdG: bumpThresholdG ?? this.bumpThresholdG,
       riderNotes: riderNotes ?? this.riderNotes,
       themePreference: themePreference ?? this.themePreference,
+      offlineMapMode: offlineMapMode ?? this.offlineMapMode,
+      autoCacheViewedTiles: autoCacheViewedTiles ?? this.autoCacheViewedTiles,
     );
   }
 
   Map<String, dynamic> toJson() => {
+        'settingsSchemaVersion': 2,
         'enabledSensors': enabledSensors.map((s) => s.storageKey).toList(),
         'imuSamplingHz': imuSamplingHz,
         'gpsAccuracy': gpsAccuracy.name,
@@ -156,6 +170,8 @@ class RideSettings {
         'bumpThresholdG': bumpThresholdG,
         'riderNotes': riderNotes,
         'themePreference': themePreference.name,
+        'offlineMapMode': offlineMapMode,
+        'autoCacheViewedTiles': autoCacheViewedTiles,
       };
 
   String toJsonString() => jsonEncode(toJson());
@@ -169,6 +185,12 @@ class RideSettings {
           .map(SensorKind.fromStorageKey)
           .whereType<SensorKind>()
           .toSet();
+      // Auto-enable newly introduced sensors (like battery) when upgrading from v0.1.x
+      // only if the user previously had all earlier sensors enabled.
+      if (json['settingsSchemaVersion'] == null &&
+          sensors.length >= SensorKind.values.length - 1) {
+        sensors.add(SensorKind.battery);
+      }
     } else {
       sensors = SensorKind.allEnabledByDefault;
     }
@@ -200,6 +222,8 @@ class RideSettings {
         (e) => e.name == json['themePreference'],
         orElse: () => AppThemePreference.system,
       ),
+      offlineMapMode: json['offlineMapMode'] as bool? ?? false,
+      autoCacheViewedTiles: json['autoCacheViewedTiles'] as bool? ?? true,
     );
   }
 }

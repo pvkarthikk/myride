@@ -3,9 +3,10 @@ import 'dart:math' as math;
 import 'package:material_ui/material_ui.dart';
 
 import '../../models/ride_settings.dart';
+import '../../services/hardware_sensor_channel.dart';
 
 /// Material 3 Expressive radial speedometer with spring-smoothed arc progress,
-/// tabular speed readout, GPS status pill, and trip stat pills.
+/// tabular speed readout, GPS & battery status pills, and trip stat pills.
 class ExpressiveSpeedometer extends StatelessWidget {
   const ExpressiveSpeedometer({
     super.key,
@@ -18,6 +19,7 @@ class ExpressiveSpeedometer extends StatelessWidget {
     required this.hasGpsFix,
     this.gpsAccuracyMeters,
     this.elapsed = Duration.zero,
+    this.battery,
   });
 
   final double speedMps;
@@ -29,6 +31,7 @@ class ExpressiveSpeedometer extends StatelessWidget {
   final bool hasGpsFix;
   final double? gpsAccuracyMeters;
   final Duration elapsed;
+  final BatteryStatus? battery;
 
   @override
   Widget build(BuildContext context) {
@@ -46,6 +49,8 @@ class ExpressiveSpeedometer extends StatelessWidget {
     final containerColor = isRecording
         ? scheme.primaryContainer.withValues(alpha: 0.42)
         : scheme.surfaceContainerLow;
+
+    final lowBattery = battery != null && battery!.percentage <= 20;
 
     return AnimatedContainer(
       duration: const Duration(milliseconds: 450),
@@ -82,7 +87,24 @@ class ExpressiveSpeedometer extends StatelessWidget {
                       : scheme.onSurfaceVariant,
                 ),
               ),
-              const SizedBox(width: 8),
+              const SizedBox(width: 6),
+              if (battery != null) ...[
+                _StatusPill(
+                  icon: battery!.isCharging
+                      ? Icons.battery_charging_full_rounded
+                      : (lowBattery
+                          ? Icons.battery_alert_rounded
+                          : Icons.battery_std_rounded),
+                  label: '${battery!.percentage}%',
+                  background: lowBattery
+                      ? scheme.errorContainer
+                      : scheme.surfaceContainerHighest,
+                  foreground: lowBattery
+                      ? scheme.onErrorContainer
+                      : scheme.onSurfaceVariant,
+                ),
+                const SizedBox(width: 6),
+              ],
               _StatusPill(
                 icon: isRecording
                     ? Icons.fiber_manual_record_rounded

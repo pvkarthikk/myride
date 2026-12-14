@@ -321,7 +321,62 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
               const SizedBox(height: 22),
 
-              // 4. Theme Preference
+              // 4. OpenStreetMap & Offline Maps
+              const _SectionHeader(
+                title: 'OpenStreetMap & Offline Mode',
+                subtitle:
+                    'Download regions on the Map tab and switch to Offline Mode to ride with zero cellular data.',
+              ),
+              const SizedBox(height: 8),
+              _ExpressiveGroupCard(
+                padding: const EdgeInsets.all(16),
+                children: [
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Offline Map Mode'),
+                    subtitle: const Text(
+                      'Render only locally cached OpenStreetMap tiles without network calls',
+                    ),
+                    value: settings.offlineMapMode,
+                    onChanged: (value) =>
+                        controller.toggleOfflineMapMode(value),
+                  ),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Auto-cache viewed map tiles'),
+                    subtitle: const Text(
+                      'Automatically keep online map tiles you browse for offline reuse',
+                    ),
+                    value: settings.autoCacheViewedTiles,
+                    onChanged: (value) => controller.updateSettings(
+                      settings.copyWith(autoCacheViewedTiles: value),
+                    ),
+                  ),
+                  _InfoRow(
+                    label: 'Offline Maps',
+                    value:
+                        '${controller.tileManager.regions.length} saved regions • ${controller.tileManager.cacheStats.tileCount} tiles (${_formatBytes(controller.tileManager.cacheStats.totalBytes)})',
+                  ),
+                  if (controller.tileManager.cacheStats.tileCount > 0) ...[
+                    const SizedBox(height: 8),
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: TextButton.icon(
+                        onPressed: () async {
+                          await controller.tileManager.clearAllCachedTiles();
+                          if (mounted) setState(() {});
+                        },
+                        icon: const Icon(Icons.delete_sweep_rounded, size: 18),
+                        label: const Text('Clear Offline Tile Cache'),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+
+              const SizedBox(height: 22),
+
+              // 5. Theme Preference
               const _SectionHeader(
                 title: 'Appearance',
                 subtitle: 'Material 3 Expressive dynamic color & typography.',
@@ -359,7 +414,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
               const SizedBox(height: 22),
 
-              // 5. Storage Schema & Device Hardware Inventory
+              // 6. Storage Schema & Device Hardware Inventory
               const _SectionHeader(
                 title: 'Storage Schema & Device Hardware',
                 subtitle:
@@ -374,9 +429,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     value:
                         'SQLite WAL • Schema v${TelemetryDatabase.schemaVersion}',
                   ),
-                  _InfoRow(
+                  const _InfoRow(
                     label: 'Schema Design',
-                    value: 'Polymorphic sensor_samples + ride_events + OSM JSON',
+                    value:
+                        'Polymorphic sensor_samples + ride_events + offline_map_regions',
                   ),
                   _InfoRow(
                     label: 'Stored Data',
@@ -389,8 +445,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     value: inventory.deviceSummary,
                   ),
                   _InfoRow(
+                    label: 'Battery',
+                    value: controller.telemetry.battery == null
+                        ? 'Waiting for battery telemetry'
+                        : '${controller.telemetry.battery!.percentage}% (${controller.telemetry.battery!.status})${controller.telemetry.battery!.temperatureC != null ? ' • ${controller.telemetry.battery!.temperatureC!.toStringAsFixed(1)}°C' : ''}',
+                  ),
+                  _InfoRow(
                     label: 'OpenStreetMap',
-                    value: 'Phase 2 planned (GeoJSON export active now)',
+                    value: settings.offlineMapMode
+                        ? 'Phase 2 Active • Offline Mode'
+                        : 'Phase 2 Active • Online + Local Cache',
                   ),
                   if (inventory.sensors.isNotEmpty) ...[
                     const SizedBox(height: 8),

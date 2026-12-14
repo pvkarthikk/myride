@@ -12,9 +12,11 @@ class HistoryScreen extends StatelessWidget {
   const HistoryScreen({
     super.key,
     required this.controller,
+    required this.onViewOnMap,
   });
 
   final RideRecorderController controller;
+  final ValueChanged<String> onViewOnMap;
 
   @override
   Widget build(BuildContext context) {
@@ -102,7 +104,7 @@ class HistoryScreen extends StatelessWidget {
                       ),
                       const SizedBox(height: 6),
                       Text(
-                        'Tap Start Ride to begin collecting IMU, GPS, and sensor telemetry locally on your phone.',
+                        'Tap Start Ride to begin collecting IMU, GPS, battery, and sensor telemetry locally on your phone.',
                         textAlign: TextAlign.center,
                         style: textTheme.bodyMedium?.copyWith(
                           color: scheme.onSurfaceVariant,
@@ -117,6 +119,7 @@ class HistoryScreen extends StatelessWidget {
                     session: session,
                     speedUnit: speedUnit,
                     onInspect: () => _showSessionDetail(context, session),
+                    onViewOnMap: () => onViewOnMap(session.id),
                     onExportJsonl: () => _exportJsonl(context, session),
                     onExportGeoJson: () => _exportGeoJson(context, session),
                     onDelete: () => _confirmDelete(context, session),
@@ -371,6 +374,7 @@ class _RideSessionCard extends StatelessWidget {
     required this.session,
     required this.speedUnit,
     required this.onInspect,
+    required this.onViewOnMap,
     required this.onExportJsonl,
     required this.onExportGeoJson,
     required this.onDelete,
@@ -379,6 +383,7 @@ class _RideSessionCard extends StatelessWidget {
   final RideSession session;
   final SpeedUnit speedUnit;
   final VoidCallback onInspect;
+  final VoidCallback onViewOnMap;
   final VoidCallback onExportJsonl;
   final VoidCallback onExportGeoJson;
   final VoidCallback onDelete;
@@ -396,6 +401,12 @@ class _RideSessionCard extends StatelessWidget {
     final dur = session.duration;
     final durStr =
         '${dur.inMinutes}m ${dur.inSeconds.remainder(60).toString().padLeft(2, '0')}s';
+
+    final startBatt = (session.extra['battery_start_pct'] as num?)?.toInt();
+    final endBatt = (session.extra['battery_end_pct'] as num?)?.toInt();
+    final battLabel = startBatt != null && endBatt != null
+        ? '$startBatt% → $endBatt%'
+        : (startBatt != null ? '$startBatt%' : null);
 
     return Card(
       child: InkWell(
@@ -452,12 +463,29 @@ class _RideSessionCard extends StatelessWidget {
                     avatar: const Icon(Icons.warning_amber_rounded, size: 16),
                     label: Text('${session.eventCount} events'),
                   ),
+                  if (battLabel != null)
+                    Chip(
+                      avatar: const Icon(Icons.battery_std_rounded, size: 16),
+                      label: Text(battLabel),
+                    ),
                   Chip(
                     label: Text('${session.samplingHz} Hz'),
                   ),
                 ],
               ),
               const SizedBox(height: 12),
+              Row(
+                children: [
+                  Expanded(
+                    child: FilledButton.icon(
+                      onPressed: onViewOnMap,
+                      icon: const Icon(Icons.map_rounded, size: 18),
+                      label: const Text('View on Map'),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
               Row(
                 children: [
                   Expanded(
@@ -471,7 +499,7 @@ class _RideSessionCard extends StatelessWidget {
                   Expanded(
                     child: FilledButton.tonalIcon(
                       onPressed: onExportGeoJson,
-                      icon: const Icon(Icons.map_rounded, size: 18),
+                      icon: const Icon(Icons.share_location_rounded, size: 18),
                       label: const Text('OSM GeoJSON'),
                     ),
                   ),

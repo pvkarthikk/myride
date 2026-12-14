@@ -147,6 +147,9 @@ class LiveSensorGrid extends StatelessWidget {
       SensorKind.gps => telemetry.hasGpsFix
           ? '${telemetry.latitude!.toStringAsFixed(5)},\n${telemetry.longitude!.toStringAsFixed(5)}'
           : 'No fix yet',
+      SensorKind.battery => telemetry.battery != null
+          ? '${telemetry.battery!.percentage}%${telemetry.battery!.temperatureC != null ? ' • ${telemetry.battery!.temperatureC!.toStringAsFixed(1)}°C' : ''}\n${telemetry.battery!.isCharging ? 'Charging' : 'Discharging'}'
+          : 'Reading...',
     };
   }
 }
@@ -175,6 +178,7 @@ class _SensorCard extends StatelessWidget {
         SensorKind.magnetometer => Icons.explore_rounded,
         SensorKind.barometer => Icons.speed_rounded,
         SensorKind.gps => Icons.satellite_alt_rounded,
+        SensorKind.battery => Icons.battery_std_rounded,
       };
 
   @override

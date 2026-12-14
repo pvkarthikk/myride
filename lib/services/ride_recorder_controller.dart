@@ -3,6 +3,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:geolocator/geolocator.dart';
+import 'package:latlong2/latlong.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:sensors_plus/sensors_plus.dart';
 import 'package:uuid/uuid.dart';
@@ -18,6 +19,8 @@ import '../storage/settings_repository.dart';
 import '../storage/telemetry_database.dart';
 import '../storage/telemetry_exporter.dart';
 import 'hardware_sensor_channel.dart';
+import 'offline_tile_manager.dart';
+import 'osm_map_service.dart';
 
 class Vector3Reading {
   const Vector3Reading(this.x, this.y, this.z);
@@ -47,12 +50,16 @@ class LiveTelemetryState {
     this.gyro,
     this.mag,
     this.pressureHpa,
+    this.battery,
+    this.batteryStartPct,
     this.peakBumpG = 0,
     this.currentBumpG = 0,
     this.sampleCount = 0,
     this.eventCount = 0,
     this.perSensorCounts = const {},
     this.sensorErrors = const {},
+    this.liveTrackPoints = const [],
+    this.liveEvents = const [],
   });
 
   final bool isRecording;
@@ -72,12 +79,16 @@ class LiveTelemetryState {
   final Vector3Reading? gyro;
   final Vector3Reading? mag;
   final double? pressureHpa;
+  final BatteryStatus? battery;
+  final int? batteryStartPct;
   final double peakBumpG;
   final double currentBumpG;
   final int sampleCount;
   final int eventCount;
   final Map<String, int> perSensorCounts;
   final Map<String, String> sensorErrors;
+  final List<LatLng> liveTrackPoints;
+  final List<RideEvent> liveEvents;
 
   bool get hasGpsFix => latitude != null && longitude != null;
 }
@@ -87,10 +98,13 @@ class RideRecorderController extends ChangeNotifier {
     TelemetryDatabase? database,
     SettingsRepository? settingsRepository,
     HardwareSensorChannel? hardwareChannel,
+    OfflineTileManager? tileManager,
     this.enablePlatformStreams = true,
   })  : _database = database ?? TelemetryDatabase(),
         _settingsRepository = settingsRepository ?? SettingsRepository(),
-        _hardwareChannel = hardwareChannel ?? HardwareSensorChannel() {
+        _hardwareChannel = hardwareChannel ?? HardwareSensorChannel(),
+        _ownsTileManager = tileManager == null {
+    _tileManager = tileManager ?? OfflineTileManager(database: _database);
     _exporter = TelemetryExporter(_database);
   }
 
@@ -98,12 +112,15 @@ class RideRecorderController extends ChangeNotifier {
   static const int _flushBatchSize = 150;
   static const Duration _flushInterval = Duration(milliseconds: 400);
   static const Duration _uiThrottleInterval = Duration(milliseconds: 100);
+  static const Duration _batteryPollInterval = Duration(seconds: 15);
   static const int _autoBumpCooldownUs = 750000; // 750ms debounce
 
   final TelemetryDatabase _database;
   final SettingsRepository _settingsRepository;
   final HardwareSensorChannel _hardwareChannel;
+  final bool _ownsTileManager;
   final bool enablePlatformStreams;
+  late final OfflineTileManager _tileManager;
   late final TelemetryExporter _exporter;
   final Uuid _uuid = const Uuid();
 
@@ -136,6 +153,9 @@ class RideRecorderController extends ChangeNotifier {
   Vector3Reading? _gyro;
   Vector3Reading? _mag;
   double? _pressureHpa;
+  BatteryStatus? _battery;
+  int? _batteryStartPct;
+  double? _batteryMaxTempC;
   double _currentBumpG = 0;
   double _peakBumpG = 0;
   int _sampleCount = 0;
@@ -143,6 +163,8 @@ class RideRecorderController extends ChangeNotifier {
   int _lastAutoBumpUs = 0;
   final Map<String, int> _perSensorCounts = {};
   final Map<String, String> _sensorErrors = {};
+  final List<LatLng> _liveTrackPoints = [];
+  final List<RideEvent> _liveEvents = [];
 
   // Buffers & subscriptions
   final List<SensorSample> _pendingSamples = [];
@@ -151,10 +173,12 @@ class RideRecorderController extends ChangeNotifier {
   StreamSubscription<Position>? _previewGpsSubscription;
   Timer? _flushTimer;
   Timer? _clockTimer;
+  Timer? _batteryTimer;
   DateTime _lastUiNotify = DateTime.fromMillisecondsSinceEpoch(0);
 
   TelemetryDatabase get database => _database;
   TelemetryExporter get exporter => _exporter;
+  OfflineTileManager get tileManager => _tileManager;
   RideSettings get settings => _settings;
   HardwareInventory get hardwareInventory => _hardwareInventory;
   StorageStats? get storageStats => _storageStats;
@@ -186,12 +210,16 @@ class RideRecorderController extends ChangeNotifier {
       gyro: _gyro,
       mag: _mag,
       pressureHpa: _pressureHpa,
+      battery: _battery,
+      batteryStartPct: _batteryStartPct,
       peakBumpG: _peakBumpG,
       currentBumpG: _currentBumpG,
       sampleCount: _sampleCount,
       eventCount: _eventCount,
       perSensorCounts: Map.unmodifiable(_perSensorCounts),
       sensorErrors: Map.unmodifiable(_sensorErrors),
+      liveTrackPoints: List.unmodifiable(_liveTrackPoints),
+      liveEvents: List.unmodifiable(_liveEvents),
     );
   }
 
@@ -200,13 +228,80 @@ class RideRecorderController extends ChangeNotifier {
     _settings = await _settingsRepository.load();
     if (enablePlatformStreams) {
       _hardwareInventory = await _hardwareChannel.fetchInventory();
+      await _pollBattery(recordSample: false);
+      await _tileManager.initialize();
+    } else {
+      await _tileManager.refreshRegionsAndStats();
     }
     await refreshHistoryAndStats();
     _initialized = true;
     notifyListeners();
 
     if (enablePlatformStreams) {
+      _batteryTimer = Timer.periodic(_batteryPollInterval, (_) {
+        unawaited(_pollBattery(recordSample: _isRecording));
+      });
       unawaited(_tryStartPassiveSpeedometer());
+    }
+  }
+
+  Future<void> _pollBattery({required bool recordSample}) async {
+    final status = await _hardwareChannel.fetchBatteryStatus();
+    if (status == null) return;
+    _battery = status;
+    if (_isRecording && status.temperatureC != null) {
+      if (_batteryMaxTempC == null || status.temperatureC! > _batteryMaxTempC!) {
+        _batteryMaxTempC = status.temperatureC;
+      }
+    }
+    if (recordSample &&
+        _isRecording &&
+        _activeSessionId != null &&
+        _settings.isSensorEnabled(SensorKind.battery)) {
+      _enqueueSample(
+        SensorSample(
+          sessionId: _activeSessionId!,
+          timestampUs: DateTime.now().microsecondsSinceEpoch,
+          sensorType: SensorKind.battery.storageKey,
+          v0: status.percentage.toDouble(),
+          v1: status.temperatureC,
+          v2: status.voltageMv?.toDouble(),
+          v3: status.isCharging ? 1.0 : 0.0,
+          extra: {'status': status.status},
+        ),
+      );
+    } else {
+      notifyListeners();
+    }
+  }
+
+  /// Exposed for unit/widget testing and simulated battery telemetry injection.
+  @visibleForTesting
+  void recordBatterySnapshotForTest(BatteryStatus status) {
+    _battery = status;
+    if (_isRecording &&
+        _activeSessionId != null &&
+        _settings.isSensorEnabled(SensorKind.battery)) {
+      _batteryStartPct ??= status.percentage;
+      if (status.temperatureC != null &&
+          (_batteryMaxTempC == null ||
+              status.temperatureC! > _batteryMaxTempC!)) {
+        _batteryMaxTempC = status.temperatureC;
+      }
+      _enqueueSample(
+        SensorSample(
+          sessionId: _activeSessionId!,
+          timestampUs: DateTime.now().microsecondsSinceEpoch,
+          sensorType: SensorKind.battery.storageKey,
+          v0: status.percentage.toDouble(),
+          v1: status.temperatureC,
+          v2: status.voltageMv?.toDouble(),
+          v3: status.isCharging ? 1.0 : 0.0,
+          extra: {'status': status.status},
+        ),
+      );
+    } else {
+      notifyListeners();
     }
   }
 
@@ -226,6 +321,10 @@ class RideRecorderController extends ChangeNotifier {
     _settings = updated;
     await _settingsRepository.save(updated);
     notifyListeners();
+  }
+
+  Future<void> toggleOfflineMapMode(bool enabled) async {
+    await updateSettings(_settings.copyWith(offlineMapMode: enabled));
   }
 
   Future<void> toggleSensor(SensorKind kind, bool enabled) async {
@@ -309,7 +408,6 @@ class RideRecorderController extends ChangeNotifier {
         return false;
       }
 
-      // Request notification permission on Android 13+ for foreground location notification.
       try {
         final notifStatus = await Permission.notification.status;
         if (notifStatus.isDenied) {
@@ -346,8 +444,15 @@ class RideRecorderController extends ChangeNotifier {
       await _previewGpsSubscription?.cancel();
       _previewGpsSubscription = null;
 
+      if (enablePlatformStreams) {
+        await _pollBattery(recordSample: false);
+      }
+
       final sessionId = _uuid.v4();
       final nowMs = DateTime.now().millisecondsSinceEpoch;
+      _batteryStartPct = _battery?.percentage;
+      _batteryMaxTempC = _battery?.temperatureC;
+
       final session = RideSession(
         id: sessionId,
         startedAtMs: nowMs,
@@ -359,14 +464,16 @@ class RideRecorderController extends ChangeNotifier {
             _settings.enabledSensors.map((s) => s.storageKey).toList()..sort(),
         samplingHz: _settings.imuSamplingHz,
         deviceInfo: _hardwareInventory.toDeviceInfoJson(),
-        osmMetadata: const {
-          'phase': 1,
+        osmMetadata: {
+          'phase': 2,
+          'offline_mode': _settings.offlineMapMode,
           'matched': false,
         },
         extra: {
           'auto_detect_bumps': _settings.autoDetectBumps,
           'bump_threshold_g': _settings.bumpThresholdG,
           'gps_accuracy_preset': _settings.gpsAccuracy.name,
+          'battery_start_pct': ?_batteryStartPct,
         },
       );
 
@@ -387,7 +494,25 @@ class RideRecorderController extends ChangeNotifier {
       _perSensorCounts.clear();
       _sensorErrors.clear();
       _pendingSamples.clear();
+      _liveTrackPoints.clear();
+      _liveEvents.clear();
       _isRecording = true;
+
+      // Immediately log initial battery reading if enabled.
+      if (_battery != null && _settings.isSensorEnabled(SensorKind.battery)) {
+        _enqueueSample(
+          SensorSample(
+            sessionId: sessionId,
+            timestampUs: DateTime.now().microsecondsSinceEpoch,
+            sensorType: SensorKind.battery.storageKey,
+            v0: _battery!.percentage.toDouble(),
+            v1: _battery!.temperatureC,
+            v2: _battery!.voltageMv?.toDouble(),
+            v3: _battery!.isCharging ? 1.0 : 0.0,
+            extra: {'status': _battery!.status},
+          ),
+        );
+      }
 
       if (enablePlatformStreams && _settings.keepScreenAwake) {
         try {
@@ -562,23 +687,24 @@ class RideRecorderController extends ChangeNotifier {
         GpsAccuracyPreset.balanced => LocationAccuracy.medium,
       };
 
-      final LocationSettings locationSettings = defaultTargetPlatform ==
-              TargetPlatform.android
-          ? AndroidSettings(
-              accuracy: accuracy,
-              distanceFilter: _settings.gpsAccuracy.distanceFilterMeters,
-              intervalDuration: const Duration(milliseconds: 500),
-              foregroundNotificationConfig: const ForegroundNotificationConfig(
-                notificationTitle: 'MyRide is recording telemetry',
-                notificationText:
-                    'Capturing GPS & IMU sensor data for road mapping',
-                enableWakeLock: true,
-              ),
-            )
-          : LocationSettings(
-              accuracy: accuracy,
-              distanceFilter: _settings.gpsAccuracy.distanceFilterMeters,
-            );
+      final LocationSettings locationSettings =
+          defaultTargetPlatform == TargetPlatform.android
+              ? AndroidSettings(
+                  accuracy: accuracy,
+                  distanceFilter: _settings.gpsAccuracy.distanceFilterMeters,
+                  intervalDuration: const Duration(milliseconds: 500),
+                  foregroundNotificationConfig:
+                      const ForegroundNotificationConfig(
+                    notificationTitle: 'MyRide is recording telemetry',
+                    notificationText:
+                        'Capturing GPS, IMU & battery telemetry for road mapping',
+                    enableWakeLock: true,
+                  ),
+                )
+              : LocationSettings(
+                  accuracy: accuracy,
+                  distanceFilter: _settings.gpsAccuracy.distanceFilterMeters,
+                );
 
       _activeSubscriptions.add(
         Geolocator.getPositionStream(locationSettings: locationSettings).listen(
@@ -594,7 +720,6 @@ class RideRecorderController extends ChangeNotifier {
                 pos.latitude,
                 pos.longitude,
               );
-              // Ignore GPS jitter jumps smaller than accuracy noise when stationary
               if (delta >= 0.5 && delta < 500) {
                 _distanceMeters += delta;
               }
@@ -606,6 +731,7 @@ class RideRecorderController extends ChangeNotifier {
             _altitudeMeters = pos.altitude;
             _headingDegrees = pos.heading;
             _gpsAccuracyMeters = pos.accuracy;
+            _liveTrackPoints.add(LatLng(pos.latitude, pos.longitude));
 
             _enqueueSample(
               SensorSample(
@@ -692,22 +818,22 @@ class RideRecorderController extends ChangeNotifier {
     int timestampUs,
     double bumpG,
   ) async {
-    _eventCount++;
-    await _database.insertEvent(
-      RideEvent(
-        sessionId: sessionId,
-        timestampUs: timestampUs,
-        eventType: RideEvent.typeBumpAuto,
-        severity: bumpG,
-        latitude: _latitude,
-        longitude: _longitude,
-        speedMps: _currentSpeedMps,
-        payload: {
-          'source': 'linear_accel_threshold',
-          'threshold_g': _settings.bumpThresholdG,
-        },
-      ),
+    final event = RideEvent(
+      sessionId: sessionId,
+      timestampUs: timestampUs,
+      eventType: RideEvent.typeBumpAuto,
+      severity: bumpG,
+      latitude: _latitude,
+      longitude: _longitude,
+      speedMps: _currentSpeedMps,
+      payload: {
+        'source': 'linear_accel_threshold',
+        'threshold_g': _settings.bumpThresholdG,
+      },
     );
+    _eventCount++;
+    _liveEvents.add(event);
+    await _database.insertEvent(event);
     notifyListeners();
   }
 
@@ -717,23 +843,23 @@ class RideRecorderController extends ChangeNotifier {
     final sessionId = _activeSessionId;
     if (!_isRecording || sessionId == null) return;
 
-    _eventCount++;
     final nowUs = DateTime.now().microsecondsSinceEpoch;
-    await _database.insertEvent(
-      RideEvent(
-        sessionId: sessionId,
-        timestampUs: nowUs,
-        eventType: RideEvent.typePotholeManual,
-        severity: _currentBumpG > 0 ? _currentBumpG : null,
-        latitude: _latitude,
-        longitude: _longitude,
-        speedMps: _currentSpeedMps,
-        payload: {
-          'label': label,
-          'source': 'rider_manual_tap',
-        },
-      ),
+    final event = RideEvent(
+      sessionId: sessionId,
+      timestampUs: nowUs,
+      eventType: RideEvent.typePotholeManual,
+      severity: _currentBumpG > 0 ? _currentBumpG : null,
+      latitude: _latitude,
+      longitude: _longitude,
+      speedMps: _currentSpeedMps,
+      payload: {
+        'label': label,
+        'source': 'rider_manual_tap',
+      },
     );
+    _eventCount++;
+    _liveEvents.add(event);
+    await _database.insertEvent(event);
     notifyListeners();
   }
 
@@ -744,6 +870,10 @@ class RideRecorderController extends ChangeNotifier {
 
     final sessionId = _activeSessionId;
     try {
+      if (enablePlatformStreams) {
+        await _pollBattery(recordSample: true);
+      }
+
       _isRecording = false;
       _flushTimer?.cancel();
       _flushTimer = null;
@@ -761,7 +891,6 @@ class RideRecorderController extends ChangeNotifier {
         } catch (_) {}
       }
 
-      // Wait briefly if an async flush is in flight, then drain remaining samples.
       while (_isFlushing) {
         await Future<void>.delayed(const Duration(milliseconds: 20));
       }
@@ -770,7 +899,19 @@ class RideRecorderController extends ChangeNotifier {
       RideSession? completed;
       if (sessionId != null) {
         final endedAtMs = DateTime.now().millisecondsSinceEpoch;
-        final elapsedSec = math.max(1.0, (endedAtMs - _sessionStartedAtMs) / 1000.0);
+        final elapsedSec =
+            math.max(1.0, (endedAtMs - _sessionStartedAtMs) / 1000.0);
+
+        final gpsSamples = await _database.getSamplesForSession(
+          sessionId,
+          sensorType: SensorKind.gps.storageKey,
+        );
+        final bbox = OsmMapService().computeBoundingBox(gpsSamples);
+        final endBatteryPct = _battery?.percentage;
+        final drainPct = (_batteryStartPct != null && endBatteryPct != null)
+            ? (_batteryStartPct! - endBatteryPct)
+            : null;
+
         await _database.updateSessionMetrics(
           sessionId: sessionId,
           distanceMeters: _distanceMeters,
@@ -780,6 +921,21 @@ class RideRecorderController extends ChangeNotifier {
           eventCount: _eventCount,
           endedAtMs: endedAtMs,
           status: 'completed',
+          osmMetadata: {
+            'phase': 2,
+            'offline_mode': _settings.offlineMapMode,
+            'matched': false,
+            if (bbox != null) 'bbox': bbox.toJson(),
+          },
+          extra: {
+            'auto_detect_bumps': _settings.autoDetectBumps,
+            'bump_threshold_g': _settings.bumpThresholdG,
+            'gps_accuracy_preset': _settings.gpsAccuracy.name,
+            'battery_start_pct': ?_batteryStartPct,
+            'battery_end_pct': ?endBatteryPct,
+            'battery_drain_pct': ?drainPct,
+            'battery_max_temp_c': ?_batteryMaxTempC,
+          },
         );
         completed = await _database.getSessionById(sessionId);
       }
@@ -809,10 +965,14 @@ class RideRecorderController extends ChangeNotifier {
   void dispose() {
     _flushTimer?.cancel();
     _clockTimer?.cancel();
+    _batteryTimer?.cancel();
     for (final sub in _activeSubscriptions) {
       unawaited(sub.cancel());
     }
     unawaited(_previewGpsSubscription?.cancel());
+    if (_ownsTileManager) {
+      _tileManager.dispose();
+    }
     super.dispose();
   }
 }

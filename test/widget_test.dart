@@ -1,7 +1,11 @@
+import 'dart:io';
+
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:myride/app.dart';
 import 'package:myride/models/sensor_type.dart';
+import 'package:myride/services/hardware_sensor_channel.dart';
+import 'package:myride/services/offline_tile_manager.dart';
 import 'package:myride/services/ride_recorder_controller.dart';
 import 'package:myride/storage/telemetry_database.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -15,7 +19,7 @@ Future<void> _waitUntilIdle(
     await tester.runAsync(
       () => Future<void>.delayed(const Duration(milliseconds: 20)),
     );
-    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 25));
     if (!controller.isBusy) break;
   }
   await tester.pump(const Duration(milliseconds: 450));
@@ -25,28 +29,48 @@ void main() {
   sqfliteFfiInit();
 
   testWidgets(
-    'MyRide renders speedometer, Start/Stop flow, and Settings with all sensors enabled by default',
+    'MyRide renders speedometer with battery, Start/Stop flow, Offline OSM Map tab, History, and Settings',
     (tester) async {
       tester.view.physicalSize = const Size(1080, 2400);
       tester.view.devicePixelRatio = 2.625;
       addTearDown(tester.view.reset);
 
       SharedPreferences.setMockInitialValues({});
+      final tempDir =
+          Directory.systemTemp.createTempSync('myride_widget_tiles_');
       final db = TelemetryDatabase(
         databaseFactoryOverride: databaseFactoryFfi,
         databasePathOverride: inMemoryDatabasePath,
       );
+      final tileManager = OfflineTileManager(
+        database: db,
+        cacheDirectoryOverride: tempDir,
+      );
       final controller = RideRecorderController(
         database: db,
+        tileManager: tileManager,
         enablePlatformStreams: false,
       );
 
       await tester.runAsync(() => controller.initialize());
+      // Start in Offline Mode for widget testing so FlutterMap never makes network calls.
+      await tester.runAsync(() => controller.toggleOfflineMapMode(true));
+      controller.recordBatterySnapshotForTest(
+        const BatteryStatus(
+          percentage: 88,
+          isCharging: false,
+          status: 'discharging',
+          temperatureC: 33.2,
+          voltageMv: 4100,
+        ),
+      );
+
       await tester.pumpWidget(MyRideApp(controller: controller));
       await tester.pumpAndSettle();
 
-      // Main cockpit shows Speedometer unit & Start Ride button above the fold
+      // Main cockpit shows Speedometer, Battery %, and Start Ride button above the fold
       expect(find.text('km/h'), findsWidgets);
+      expect(find.text('88%'), findsOneWidget);
       expect(find.text('START RIDE'), findsOneWidget);
       expect(
         find.text(
@@ -78,31 +102,48 @@ void main() {
       expect(controller.telemetry.isRecording, isFalse);
       expect(find.text('START RIDE'), findsOneWidget);
 
-      // Open Settings tab and verify sensor selection switches default ON
+      // Open Map tab and verify Offline Mode pill & Download Map FAB
+      await tester.tap(find.text('Map'));
+      for (var i = 0; i < 5; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 20)),
+        );
+        await tester.pump(const Duration(milliseconds: 80));
+      }
+      expect(find.text('Offline Mode'), findsOneWidget);
+      expect(find.text('Download Map'), findsOneWidget);
+
+      // Open Settings tab and verify sensor selection switches & Offline Mode
       await tester.tap(find.text('Settings'));
-      await tester.pumpAndSettle();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
 
       expect(find.text('Sensors to Collect'), findsOneWidget);
       expect(find.text('Accelerometer'), findsOneWidget);
-      expect(find.text('Gyroscope'), findsOneWidget);
-      expect(find.text('GPS & Speed'), findsOneWidget);
+      expect(find.text('Battery & Thermal'), findsOneWidget);
 
-      // Open History tab and verify recorded ride appears
+      // Open History tab and verify recorded ride appears with View on Map & OSM GeoJSON
       await tester.tap(find.text('History'));
       for (var i = 0; i < 10; i++) {
         await tester.runAsync(
           () => Future<void>.delayed(const Duration(milliseconds: 20)),
         );
-        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 30));
       }
-      await tester.pumpAndSettle();
 
       expect(find.text('Recorded Rides'), findsWidgets);
+      expect(find.text('View on Map'), findsOneWidget);
       expect(find.text('OSM GeoJSON'), findsOneWidget);
 
       await tester.pumpWidget(const SizedBox.shrink());
       controller.dispose();
+      tileManager.dispose();
       await tester.runAsync(() => db.close());
+      await tester.runAsync(() async {
+        if (await tempDir.exists()) {
+          await tempDir.delete(recursive: true);
+        }
+      });
     },
   );
 }

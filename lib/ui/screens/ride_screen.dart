@@ -10,10 +10,12 @@ class RideScreen extends StatelessWidget {
     super.key,
     required this.controller,
     required this.onOpenSettings,
+    required this.onOpenMap,
   });
 
   final RideRecorderController controller;
   final VoidCallback onOpenSettings;
+  final VoidCallback onOpenMap;
 
   @override
   Widget build(BuildContext context) {
@@ -21,6 +23,7 @@ class RideScreen extends StatelessWidget {
     final textTheme = Theme.of(context).textTheme;
     final telemetry = controller.telemetry;
     final settings = controller.settings;
+    final offlineRegionsCount = controller.tileManager.regions.length;
 
     return CustomScrollView(
       slivers: [
@@ -71,6 +74,7 @@ class RideScreen extends StatelessWidget {
                 hasGpsFix: telemetry.hasGpsFix,
                 gpsAccuracyMeters: telemetry.gpsAccuracyMeters,
                 elapsed: telemetry.elapsed,
+                battery: telemetry.battery,
               ),
               const SizedBox(height: 16),
               MorphingRecordControls(
@@ -96,48 +100,66 @@ class RideScreen extends StatelessWidget {
                 bumpThresholdG: settings.bumpThresholdG,
               ),
               const SizedBox(height: 16),
-              // Phase 2 OpenStreetMap Readiness Strip
-              Container(
-                padding: const EdgeInsets.all(16),
-                decoration: BoxDecoration(
-                  color: scheme.surfaceContainerLow,
-                  borderRadius: BorderRadius.circular(24),
-                ),
-                child: Row(
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.all(10),
-                      decoration: BoxDecoration(
-                        color: scheme.primaryContainer,
-                        borderRadius: BorderRadius.circular(16),
-                      ),
-                      child: Icon(
-                        Icons.map_outlined,
-                        color: scheme.onPrimaryContainer,
-                      ),
-                    ),
-                    const SizedBox(width: 14),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'OpenStreetMap Overlay • Phase 2 Ready',
-                            style: textTheme.titleSmall?.copyWith(
-                              fontWeight: FontWeight.w700,
-                            ),
+              // Interactive OpenStreetMap & Offline Mode Quick Card
+              Material(
+                color: scheme.surfaceContainerLow,
+                borderRadius: BorderRadius.circular(24),
+                clipBehavior: Clip.antiAlias,
+                child: InkWell(
+                  onTap: onOpenMap,
+                  child: Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: settings.offlineMapMode
+                                ? scheme.tertiaryContainer
+                                : scheme.primaryContainer,
+                            borderRadius: BorderRadius.circular(16),
                           ),
-                          const SizedBox(height: 2),
-                          Text(
-                            'Rides & pothole tags save in GeoJSON/OSM-compatible SQLite schema for future map visualization.',
-                            style: textTheme.bodySmall?.copyWith(
-                              color: scheme.onSurfaceVariant,
-                            ),
+                          child: Icon(
+                            settings.offlineMapMode
+                                ? Icons.cloud_off_rounded
+                                : Icons.map_rounded,
+                            color: settings.offlineMapMode
+                                ? scheme.onTertiaryContainer
+                                : scheme.onPrimaryContainer,
                           ),
-                        ],
-                      ),
+                        ),
+                        const SizedBox(width: 14),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                settings.offlineMapMode
+                                    ? 'OpenStreetMap • Offline Mode Active'
+                                    : 'OpenStreetMap • Live & Offline Maps',
+                                style: textTheme.titleSmall?.copyWith(
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                offlineRegionsCount > 0
+                                    ? '$offlineRegionsCount offline map area${offlineRegionsCount == 1 ? '' : 's'} saved. Tap to view routes & potholes.'
+                                    : 'Tap to view potholes on OpenStreetMap or download regions for offline riding.',
+                                style: textTheme.bodySmall?.copyWith(
+                                  color: scheme.onSurfaceVariant,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        Icon(
+                          Icons.chevron_right_rounded,
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ],
                     ),
-                  ],
+                  ),
                 ),
               ),
             ]),
@@ -174,7 +196,9 @@ class _BannerCard extends StatelessWidget {
       child: Row(
         children: [
           Icon(
-            isError ? Icons.error_outline_rounded : Icons.check_circle_outline_rounded,
+            isError
+                ? Icons.error_outline_rounded
+                : Icons.check_circle_outline_rounded,
             color: fg,
           ),
           const SizedBox(width: 12),
