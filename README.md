@@ -15,14 +15,15 @@ MyRide is a Flutter Android telemetry and road-mapping app built with **Material
   - Barometer (`baro`, atmospheric pressure `hPa`)
   - GPS & Speed (`gps`, latitude, longitude, altitude, speed, heading, accuracy)
   - **Battery & Thermal (`battery`)**: Native Android `BatteryManager` telemetry tracking percentage, charging state, voltage, temperature (`°C`), and per-ride battery drain (`start % → end %`).
-- **Phase 2 — OpenStreetMap Integration & Offline Mode**:
-  - Dedicated **Map** tab powered by `flutter_map` + OpenStreetMap showing live rider location, recorded ride route polylines, and tappable pothole / auto-bump markers.
+- **Android Home Screen Widget (`MyRideWidgetProvider`)**: Resizable dark-teal widget displaying live speedometer readout, speed source, recording timer, battery %, one-tap **START / STOP** button, and quick **POTHOLE** tagging directly from the Android home screen.
+- **Responsive Portrait & Landscape Modes**: Supports full landscape riding cockpits with a left-side Material 3 `NavigationRail` and 2-pane speedometer + live telemetry layout.
+- **Phase 2 — OpenStreetMap Integration, All-Sessions Ride Quality & Offline Mode**:
+  - Dedicated **Map** tab powered by `flutter_map` + OpenStreetMap plotting **all recorded sessions** with color-coded road smoothness segments (smooth green, moderate amber, rough red), tappable pothole/bump markers, and an **Overall Ride Quality Score (0–100)** summary sheet.
   - **Download Offline Maps**: Pan/zoom to any riding region, choose a zoom detail level (`Z11–14` through `Z14–17`), preview exact tile count & storage size, and download tiles locally onto the phone.
   - **Offline Mode**: One-tap toggle (on the Map bar or in Settings) that switches `OfflineCapableTileProvider` to strictly read locally downloaded/cached tiles with zero mobile data usage.
-  - Manage saved offline regions (jump to region, view cache size, delete regions while preserving overlapping tiles, or clear cache) and jump directly from any History ride via **View on Map**.
-- **Scalable SQLite Storage Schema (v2, WAL Mode)**:
+- **Scalable SQLite Storage Schema (v2, WAL Mode) & Custom Export Directory**:
   - `ride_sessions`, polymorphic `sensor_samples`, `ride_events`, and `offline_map_regions`.
-  - Exports rides to **JSONL** (full telemetry stream) and **OSM GeoJSON** (`LineString` + pothole `Point`s).
+  - Choose any folder on your phone via Android Storage Access Framework to save **JSONL** and **OSM GeoJSON** exports directly (or share via Android Share Sheet).
 - **Automated Android APK Builds**: GitHub Actions workflow (`.github/workflows/build-apk.yml`) runs `flutter analyze`, `flutter test`, builds universal & split-per-ABI release APKs, uploads artifacts, and publishes GitHub Releases on `v*` tags.
 
 ## Local Development

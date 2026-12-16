@@ -74,6 +74,8 @@ class RideSettings {
     this.themePreference = AppThemePreference.system,
     this.offlineMapMode = false,
     this.autoCacheViewedTiles = true,
+    this.exportDirectoryUri,
+    this.exportDirectoryLabel,
   });
 
   factory RideSettings.defaults() => RideSettings(
@@ -123,6 +125,13 @@ class RideSettings {
   /// Automatically saves online tiles viewed on the map for offline reuse.
   final bool autoCacheViewedTiles;
 
+  /// Optional Android SAF tree URI (`content://...`) chosen by the user for
+  /// exporting JSONL and OSM GeoJSON files.
+  final String? exportDirectoryUri;
+
+  /// Human-readable label for the selected export directory.
+  final String? exportDirectoryLabel;
+
   Duration get imuSamplingPeriod => Duration(
         microseconds: (1000000 / imuSamplingHz.clamp(5, 200)).round(),
       );
@@ -147,6 +156,9 @@ class RideSettings {
     AppThemePreference? themePreference,
     bool? offlineMapMode,
     bool? autoCacheViewedTiles,
+    String? exportDirectoryUri,
+    String? exportDirectoryLabel,
+    bool clearExportDirectory = false,
   }) {
     return RideSettings(
       enabledSensors: enabledSensors ?? this.enabledSensors,
@@ -163,11 +175,17 @@ class RideSettings {
       themePreference: themePreference ?? this.themePreference,
       offlineMapMode: offlineMapMode ?? this.offlineMapMode,
       autoCacheViewedTiles: autoCacheViewedTiles ?? this.autoCacheViewedTiles,
+      exportDirectoryUri: clearExportDirectory
+          ? null
+          : (exportDirectoryUri ?? this.exportDirectoryUri),
+      exportDirectoryLabel: clearExportDirectory
+          ? null
+          : (exportDirectoryLabel ?? this.exportDirectoryLabel),
     );
   }
 
   Map<String, dynamic> toJson() => {
-        'settingsSchemaVersion': 3,
+        'settingsSchemaVersion': 4,
         'enabledSensors': enabledSensors.map((s) => s.storageKey).toList(),
         'imuSamplingHz': imuSamplingHz,
         'gpsAccuracy': gpsAccuracy.name,
@@ -182,6 +200,8 @@ class RideSettings {
         'themePreference': themePreference.name,
         'offlineMapMode': offlineMapMode,
         'autoCacheViewedTiles': autoCacheViewedTiles,
+        'exportDirectoryUri': ?exportDirectoryUri,
+        'exportDirectoryLabel': ?exportDirectoryLabel,
       };
 
   String toJsonString() => jsonEncode(toJson());
@@ -236,6 +256,8 @@ class RideSettings {
       ),
       offlineMapMode: json['offlineMapMode'] as bool? ?? false,
       autoCacheViewedTiles: json['autoCacheViewedTiles'] as bool? ?? true,
+      exportDirectoryUri: json['exportDirectoryUri'] as String?,
+      exportDirectoryLabel: json['exportDirectoryLabel'] as String?,
     );
   }
 }

@@ -234,12 +234,15 @@ class RideRecorderController extends ChangeNotifier {
     );
   }
 
+  DateTime _lastWidgetSync = DateTime.fromMillisecondsSinceEpoch(0);
+
   Future<void> initialize() async {
     if (_initialized) return;
     _settings = await _settingsRepository.load();
     _speedEstimator.mode = _settings.speedSourceMode;
     _speedEstimate = _speedEstimator.currentEstimate;
     if (enablePlatformStreams) {
+      _hardwareChannel.setWidgetActionHandler(_handleWidgetAction);
       _hardwareInventory = await _hardwareChannel.fetchInventory();
       await _pollBattery(recordSample: false);
       await _tileManager.initialize();
@@ -255,7 +258,49 @@ class RideRecorderController extends ChangeNotifier {
         unawaited(_pollBattery(recordSample: _isRecording));
       });
       unawaited(_tryStartPassiveSpeedometer());
+      unawaited(_syncHomeWidget(force: true));
+
+      final pending = await _hardwareChannel.consumePendingWidgetAction();
+      if (pending != null) {
+        _handleWidgetAction(pending);
+      }
     }
+  }
+
+  void _handleWidgetAction(String action) {
+    if (action == 'toggle_ride') {
+      if (_isRecording) {
+        unawaited(stopRide());
+      } else {
+        unawaited(startRide());
+      }
+    } else if (action == 'flag_pothole' && _isRecording) {
+      unawaited(flagManualPothole());
+    }
+  }
+
+  Future<void> _syncHomeWidget({bool force = false}) async {
+    if (!enablePlatformStreams) return;
+    final now = DateTime.now();
+    if (!force && now.difference(_lastWidgetSync).inMilliseconds < 900) {
+      return;
+    }
+    _lastWidgetSync = now;
+    final speedVal = _settings.speedUnit.convertFromMps(_currentSpeedMps);
+    final hours = _elapsed.inHours;
+    final mins = _elapsed.inMinutes.remainder(60).toString().padLeft(2, '0');
+    final secs = _elapsed.inSeconds.remainder(60).toString().padLeft(2, '0');
+    final elapsedText = hours > 0 ? '$hours:$mins:$secs' : '$mins:$secs';
+
+    await _hardwareChannel.updateHomeWidget(
+      speedText: speedVal.toStringAsFixed(0),
+      unitLabel: _settings.speedUnit.label,
+      sourceLabel: _speedEstimate.activeSourceLabel,
+      isRecording: _isRecording,
+      elapsedText: _isRecording ? elapsedText : 'READY',
+      eventCount: _eventCount,
+      batteryPct: _battery?.percentage,
+    );
   }
 
   Future<void> _pollBattery({required bool recordSample}) async {
@@ -358,6 +403,40 @@ class RideRecorderController extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<PickedExportDirectory?> pickExportDirectory() async {
+    final picked = await _hardwareChannel.pickExportDirectory();
+    if (picked == null) return null;
+    await updateSettings(
+      _settings.copyWith(
+        exportDirectoryUri: picked.uri,
+        exportDirectoryLabel: picked.displayName,
+      ),
+    );
+    return picked;
+  }
+
+  Future<void> clearExportDirectory() async {
+    await updateSettings(_settings.copyWith(clearExportDirectory: true));
+  }
+
+  /// Writes an exported local file into the user's chosen Android export
+  /// directory (SAF URI) if configured, returning the saved document URI or
+  /// null if using default local storage.
+  Future<String?> saveFileToSelectedExportDirectory({
+    required String sourceFilePath,
+    required String fileName,
+    required String mimeType,
+  }) async {
+    final treeUri = _settings.exportDirectoryUri;
+    if (treeUri == null || treeUri.isEmpty) return null;
+    return _hardwareChannel.writeFileToExportDirectory(
+      treeUri: treeUri,
+      fileName: fileName,
+      mimeType: mimeType,
+      sourceFilePath: sourceFilePath,
+    );
+  }
+
   Future<void> toggleOfflineMapMode(bool enabled) async {
     await updateSettings(_settings.copyWith(offlineMapMode: enabled));
   }
@@ -392,32 +471,58 @@ class RideRecorderController extends ChangeNotifier {
     _previewImuSubscriptions.clear();
   }
 
+  bool _gpsAvailableForSession = true;
+
   Future<void> _tryStartPassiveSpeedometer() async {
     if (_isRecording) return;
     await _stopPassivePreviewStreams();
 
-    // Lightweight 20 Hz IMU preview when using IMU or Fused speed mode
+    // Lightweight 25 Hz IMU preview when using IMU or Fused speed mode.
+    // Always subscribes to raw accelerometer (present on 100% of Android
+    // devices) plus user_accelerometer & gyroscope so speedometer works
+    // immediately without GPS!
     final needsImu = _settings.speedSourceMode == SpeedSourceMode.imu ||
         _settings.speedSourceMode == SpeedSourceMode.fused;
-    if (needsImu && _settings.isSensorEnabled(SensorKind.userAccelerometer)) {
-      const previewPeriod = Duration(milliseconds: 50);
-      _previewImuSubscriptions.add(
-        userAccelerometerEventStream(samplingPeriod: previewPeriod).listen(
-          (event) {
-            if (_isRecording) return;
-            _userAccel = Vector3Reading(event.x, event.y, event.z);
-            _speedEstimate = _speedEstimator.onLinearAccelerationSample(
-              x: event.x,
-              y: event.y,
-              z: event.z,
-              timestampUs: event.timestamp.microsecondsSinceEpoch,
-            );
-            _currentSpeedMps = _speedEstimate.activeSpeedMps;
-            _notifyThrottled();
-          },
-          onError: (_) {},
-        ),
-      );
+    if (needsImu) {
+      const previewPeriod = Duration(milliseconds: 40);
+      if (_settings.isSensorEnabled(SensorKind.accelerometer)) {
+        _previewImuSubscriptions.add(
+          accelerometerEventStream(samplingPeriod: previewPeriod).listen(
+            (event) {
+              if (_isRecording) return;
+              _accel = Vector3Reading(event.x, event.y, event.z);
+              _speedEstimate = _speedEstimator.onAccelerometerSample(
+                x: event.x,
+                y: event.y,
+                z: event.z,
+                timestampUs: event.timestamp.microsecondsSinceEpoch,
+              );
+              _currentSpeedMps = _speedEstimate.activeSpeedMps;
+              _notifyThrottled();
+            },
+            onError: (_) {},
+          ),
+        );
+      }
+      if (_settings.isSensorEnabled(SensorKind.userAccelerometer)) {
+        _previewImuSubscriptions.add(
+          userAccelerometerEventStream(samplingPeriod: previewPeriod).listen(
+            (event) {
+              if (_isRecording) return;
+              _userAccel = Vector3Reading(event.x, event.y, event.z);
+              _speedEstimate = _speedEstimator.onLinearAccelerationSample(
+                x: event.x,
+                y: event.y,
+                z: event.z,
+                timestampUs: event.timestamp.microsecondsSinceEpoch,
+              );
+              _currentSpeedMps = _speedEstimate.activeSpeedMps;
+              _notifyThrottled();
+            },
+            onError: (_) {},
+          ),
+        );
+      }
       if (_settings.isSensorEnabled(SensorKind.gyroscope)) {
         _previewImuSubscriptions.add(
           gyroscopeEventStream(samplingPeriod: previewPeriod).listen(
@@ -477,13 +582,24 @@ class RideRecorderController extends ChangeNotifier {
   }
 
   Future<bool> _ensurePermissionsForStart() async {
+    _gpsAvailableForSession = false;
     if (!enablePlatformStreams) return true;
+
+    final hasNonGpsSensors = _settings.enabledSensors.any(
+      (s) => s != SensorKind.gps,
+    );
 
     if (_settings.isSensorEnabled(SensorKind.gps)) {
       final serviceEnabled = await Geolocator.isLocationServiceEnabled();
       if (!serviceEnabled) {
+        if (hasNonGpsSensors) {
+          _setBanner(
+            'GPS is turned off — recording with IMU accelerometer speed.',
+          );
+          return true;
+        }
         _setBanner(
-          'Location services (GPS) are turned off. Enable GPS to record speed & coordinates.',
+          'Location services (GPS) are turned off. Enable GPS or enable IMU sensors in Settings.',
           isError: true,
         );
         return false;
@@ -495,12 +611,20 @@ class RideRecorderController extends ChangeNotifier {
       }
       if (permission == LocationPermission.denied ||
           permission == LocationPermission.deniedForever) {
+        if (hasNonGpsSensors) {
+          _setBanner(
+            'GPS permission denied — recording with IMU accelerometer speed.',
+          );
+          return true;
+        }
         _setBanner(
-          'Location permission is required for GPS & speedometer. You can grant it in Android settings or disable GPS in Settings.',
+          'Location permission is required when only GPS is enabled.',
           isError: true,
         );
         return false;
       }
+
+      _gpsAvailableForSession = true;
 
       try {
         final notifStatus = await Permission.notification.status;
@@ -636,10 +760,12 @@ class RideRecorderController extends ChangeNotifier {
               DateTime.now().millisecondsSinceEpoch - _sessionStartedAtMs,
         );
         notifyListeners();
+        unawaited(_syncHomeWidget());
       });
 
       _isBusy = false;
       notifyListeners();
+      unawaited(_syncHomeWidget(force: true));
       return true;
     } catch (e) {
       _isBusy = false;
@@ -658,10 +784,23 @@ class RideRecorderController extends ChangeNotifier {
           (event) {
             final reading = Vector3Reading(event.x, event.y, event.z);
             _accel = reading;
+            final tsUs = event.timestamp.microsecondsSinceEpoch;
+            final est = _speedEstimator.onAccelerometerSample(
+              x: event.x,
+              y: event.y,
+              z: event.z,
+              timestampUs: tsUs,
+            );
+            _applySpeedEstimate(
+              est,
+              sessionId: sessionId,
+              timestampUs: tsUs,
+              fromImu: true,
+            );
             _enqueueSample(
               SensorSample(
                 sessionId: sessionId,
-                timestampUs: event.timestamp.microsecondsSinceEpoch,
+                timestampUs: tsUs,
                 sensorType: SensorKind.accelerometer.storageKey,
                 v0: event.x,
                 v1: event.y,
@@ -799,7 +938,7 @@ class RideRecorderController extends ChangeNotifier {
       );
     }
 
-    if (_settings.isSensorEnabled(SensorKind.gps)) {
+    if (_settings.isSensorEnabled(SensorKind.gps) && _gpsAvailableForSession) {
       final accuracy = switch (_settings.gpsAccuracy) {
         GpsAccuracyPreset.bestForNavigation =>
           LocationAccuracy.bestForNavigation,
@@ -904,10 +1043,12 @@ class RideRecorderController extends ChangeNotifier {
       _maxSpeedMps = _currentSpeedMps;
     }
 
-    // In pure IMU mode (or when GPS is disabled), integrate distance from IMU velocity.
+    // In pure IMU mode, when GPS is off, or while bridging a GPS dropout,
+    // integrate distance from IMU velocity so trip distance keeps working.
     if (fromImu &&
         (_settings.speedSourceMode == SpeedSourceMode.imu ||
-            !_settings.isSensorEnabled(SensorKind.gps))) {
+            !_gpsAvailableForSession ||
+            est.isBridgingGpsDropout)) {
       final prev = _lastImuDistanceTsUs;
       _lastImuDistanceTsUs = timestampUs;
       if (prev != null && timestampUs > prev) {
@@ -968,6 +1109,7 @@ class RideRecorderController extends ChangeNotifier {
     if (now.difference(_lastUiNotify) >= _uiThrottleInterval) {
       _lastUiNotify = now;
       notifyListeners();
+      unawaited(_syncHomeWidget());
     }
   }
 
@@ -1135,6 +1277,7 @@ class RideRecorderController extends ChangeNotifier {
       );
 
       if (enablePlatformStreams) {
+        unawaited(_syncHomeWidget(force: true));
         unawaited(_tryStartPassiveSpeedometer());
       }
       return completed;
@@ -1151,6 +1294,9 @@ class RideRecorderController extends ChangeNotifier {
 
   @override
   void dispose() {
+    if (enablePlatformStreams) {
+      _hardwareChannel.setWidgetActionHandler(null);
+    }
     _flushTimer?.cancel();
     _clockTimer?.cancel();
     _batteryTimer?.cancel();

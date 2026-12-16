@@ -117,18 +117,19 @@ void main() {
       expect(controller.telemetry.isRecording, isFalse);
       expect(find.text('START RIDE'), findsOneWidget);
 
-      // Open Map tab and verify Offline Mode pill & Download Map FAB
+      // Open Map tab and verify Offline Mode pill, All Rides quality pill, & Download Map FAB
       await tester.tap(find.text('Map'));
-      for (var i = 0; i < 5; i++) {
+      for (var i = 0; i < 6; i++) {
         await tester.runAsync(
           () => Future<void>.delayed(const Duration(milliseconds: 20)),
         );
         await tester.pump(const Duration(milliseconds: 80));
       }
       expect(find.text('Offline Mode'), findsOneWidget);
+      expect(find.textContaining('All Rides'), findsOneWidget);
       expect(find.text('Download Map'), findsOneWidget);
 
-      // Open Settings tab and verify sensor selection switches & Offline Mode
+      // Open Settings tab and verify sensor selection switches & Export Folder picker
       await tester.tap(find.text('Settings'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
@@ -137,7 +138,7 @@ void main() {
       expect(find.text('Accelerometer'), findsOneWidget);
       expect(find.text('Battery & Thermal'), findsOneWidget);
 
-      // Open History tab and verify recorded ride appears with View on Map & OSM GeoJSON
+      // Open History tab and verify Export Folder bar, View on Map, & OSM GeoJSON
       await tester.tap(find.text('History'));
       for (var i = 0; i < 10; i++) {
         await tester.runAsync(
@@ -147,8 +148,16 @@ void main() {
       }
 
       expect(find.text('Recorded Rides'), findsWidgets);
+      expect(find.text('Export Folder (JSONL & OSM GeoJSON)'), findsOneWidget);
       expect(find.text('View on Map'), findsOneWidget);
       expect(find.text('OSM GeoJSON'), findsOneWidget);
+
+      // Rotate device to Landscape and verify NavigationRail + 2-pane Ride cockpit render cleanly
+      tester.view.physicalSize = const Size(2400, 1080);
+      await tester.pump();
+      await tester.tap(find.text('Ride'));
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.text('START RIDE'), findsOneWidget);
 
       await tester.pumpWidget(const SizedBox.shrink());
       controller.dispose();

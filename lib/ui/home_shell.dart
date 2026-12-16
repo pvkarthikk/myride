@@ -31,49 +31,119 @@ class _HomeShellState extends State<HomeShell> {
     });
   }
 
+  void _onSelectTab(int index) {
+    setState(() {
+      if (index == 1) _mapVisited = true;
+      _selectedIndex = index;
+    });
+    if (index == 2) {
+      widget.controller.refreshHistoryAndStats();
+    } else if (index == 1) {
+      widget.controller.tileManager.refreshRegionsAndStats();
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
+    final isLandscape =
+        MediaQuery.of(context).orientation == Orientation.landscape;
+
     return ListenableBuilder(
       listenable: widget.controller,
       builder: (context, _) {
         final isRecording = widget.controller.telemetry.isRecording;
         final isOfflineMap = widget.controller.settings.offlineMapMode;
+
+        final bodyStack = IndexedStack(
+          index: _selectedIndex,
+          children: [
+            RideScreen(
+              controller: widget.controller,
+              onOpenSettings: () => _onSelectTab(3),
+              onOpenMap: () => _openMapForSession(null),
+            ),
+            if (_mapVisited)
+              MapScreen(
+                controller: widget.controller,
+                focusedSessionId: _focusedMapSessionId,
+              )
+            else
+              const SizedBox.shrink(),
+            HistoryScreen(
+              controller: widget.controller,
+              onViewOnMap: _openMapForSession,
+            ),
+            SettingsScreen(controller: widget.controller),
+          ],
+        );
+
+        if (isLandscape) {
+          final scheme = Theme.of(context).colorScheme;
+          return Scaffold(
+            body: Row(
+              children: [
+                SafeArea(
+                  right: false,
+                  child: NavigationRail(
+                    selectedIndex: _selectedIndex,
+                    onDestinationSelected: _onSelectTab,
+                    backgroundColor: scheme.surfaceContainer,
+                    indicatorColor: scheme.primaryContainer,
+                    labelType: NavigationRailLabelType.all,
+                    destinations: [
+                      NavigationRailDestination(
+                        icon: Badge(
+                          isLabelVisible: isRecording,
+                          child: const Icon(Icons.speed_outlined),
+                        ),
+                        selectedIcon: Badge(
+                          isLabelVisible: isRecording,
+                          child: const Icon(Icons.speed_rounded),
+                        ),
+                        label: const Text('Ride'),
+                      ),
+                      NavigationRailDestination(
+                        icon: Badge(
+                          isLabelVisible: isOfflineMap,
+                          label: const Text('OFF'),
+                          child: const Icon(Icons.map_outlined),
+                        ),
+                        selectedIcon: Badge(
+                          isLabelVisible: isOfflineMap,
+                          label: const Text('OFF'),
+                          child: const Icon(Icons.map_rounded),
+                        ),
+                        label: const Text('Map'),
+                      ),
+                      const NavigationRailDestination(
+                        icon: Icon(Icons.history_outlined),
+                        selectedIcon: Icon(Icons.history_rounded),
+                        label: Text('History'),
+                      ),
+                      const NavigationRailDestination(
+                        icon: Icon(Icons.tune_outlined),
+                        selectedIcon: Icon(Icons.tune_rounded),
+                        label: Text('Settings'),
+                      ),
+                    ],
+                  ),
+                ),
+                VerticalDivider(
+                  width: 1,
+                  thickness: 1,
+                  color: scheme.outlineVariant.withValues(alpha: 0.3),
+                ),
+                Expanded(child: bodyStack),
+              ],
+            ),
+          );
+        }
+
         return Scaffold(
-          body: IndexedStack(
-            index: _selectedIndex,
-            children: [
-              RideScreen(
-                controller: widget.controller,
-                onOpenSettings: () => setState(() => _selectedIndex = 3),
-                onOpenMap: () => _openMapForSession(null),
-              ),
-              if (_mapVisited)
-                MapScreen(
-                  controller: widget.controller,
-                  focusedSessionId: _focusedMapSessionId,
-                )
-              else
-                const SizedBox.shrink(),
-              HistoryScreen(
-                controller: widget.controller,
-                onViewOnMap: _openMapForSession,
-              ),
-              SettingsScreen(controller: widget.controller),
-            ],
-          ),
+          body: bodyStack,
           bottomNavigationBar: NavigationBar(
             selectedIndex: _selectedIndex,
-            onDestinationSelected: (index) {
-              setState(() {
-                if (index == 1) _mapVisited = true;
-                _selectedIndex = index;
-              });
-              if (index == 2) {
-                widget.controller.refreshHistoryAndStats();
-              } else if (index == 1) {
-                widget.controller.tileManager.refreshRegionsAndStats();
-              }
-            },
+            onDestinationSelected: _onSelectTab,
             destinations: [
               NavigationDestination(
                 icon: Badge(

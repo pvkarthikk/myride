@@ -1,5 +1,6 @@
-import 'package:material_ui/material_ui.dart';
 import 'package:intl/intl.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:path/path.dart' as p;
 import 'package:share_plus/share_plus.dart';
 
 import '../../models/ride_session.dart';
@@ -22,24 +23,55 @@ class HistoryScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     final sessions = controller.sessions;
     final stats = controller.storageStats;
-    final speedUnit = controller.settings.speedUnit;
+    final settings = controller.settings;
+    final speedUnit = settings.speedUnit;
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
+    final isLandscape =
+        MediaQuery.of(context).orientation == Orientation.landscape;
 
     return CustomScrollView(
       slivers: [
-        SliverAppBar.large(
-          title: const Text('Recorded Rides'),
-          actions: [
-            IconButton(
-              tooltip: 'Refresh',
-              onPressed: controller.refreshHistoryAndStats,
-              icon: const Icon(Icons.refresh_rounded),
-            ),
-          ],
-        ),
+        if (isLandscape)
+          SliverAppBar(
+            floating: true,
+            title: const Text('Recorded Rides'),
+            actions: [
+              IconButton(
+                tooltip: 'Choose export directory',
+                onPressed: () => _pickExportFolder(context),
+                icon: const Icon(Icons.create_new_folder_outlined),
+              ),
+              IconButton(
+                tooltip: 'Refresh',
+                onPressed: controller.refreshHistoryAndStats,
+                icon: const Icon(Icons.refresh_rounded),
+              ),
+            ],
+          )
+        else
+          SliverAppBar.large(
+            title: const Text('Recorded Rides'),
+            actions: [
+              IconButton(
+                tooltip: 'Choose export directory',
+                onPressed: () => _pickExportFolder(context),
+                icon: const Icon(Icons.create_new_folder_outlined),
+              ),
+              IconButton(
+                tooltip: 'Refresh',
+                onPressed: controller.refreshHistoryAndStats,
+                icon: const Icon(Icons.refresh_rounded),
+              ),
+            ],
+          ),
         SliverPadding(
-          padding: const EdgeInsets.fromLTRB(16, 4, 16, 28),
+          padding: EdgeInsets.fromLTRB(
+            isLandscape ? 24 : 16,
+            4,
+            isLandscape ? 24 : 16,
+            28,
+          ),
           sliver: SliverList(
             delegate: SliverChildListDelegate([
               if (stats != null) ...[
@@ -78,8 +110,65 @@ class HistoryScreen extends StatelessWidget {
                     ],
                   ),
                 ),
-                const SizedBox(height: 16),
+                const SizedBox(height: 12),
               ],
+              // Export directory selection banner
+              Material(
+                color: scheme.surfaceContainerLow,
+                borderRadius: BorderRadius.circular(22),
+                clipBehavior: Clip.antiAlias,
+                child: InkWell(
+                  onTap: () => _pickExportFolder(context),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 12,
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(
+                          Icons.folder_open_rounded,
+                          color: scheme.primary,
+                          size: 22,
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Export Folder (JSONL & OSM GeoJSON)',
+                                style: textTheme.labelMedium?.copyWith(
+                                  color: scheme.onSurfaceVariant,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              Text(
+                                settings.exportDirectoryLabel ??
+                                    'Tap to select a folder on phone',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: textTheme.titleSmall?.copyWith(
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        Text(
+                          settings.exportDirectoryUri != null
+                              ? 'Change'
+                              : 'Select',
+                          style: textTheme.labelLarge?.copyWith(
+                            color: scheme.primary,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 14),
               if (sessions.isEmpty)
                 Container(
                   padding: const EdgeInsets.symmetric(
@@ -120,8 +209,16 @@ class HistoryScreen extends StatelessWidget {
                     speedUnit: speedUnit,
                     onInspect: () => _showSessionDetail(context, session),
                     onViewOnMap: () => onViewOnMap(session.id),
-                    onExportJsonl: () => _exportJsonl(context, session),
-                    onExportGeoJson: () => _exportGeoJson(context, session),
+                    onExportJsonl: () => _exportSession(
+                      context,
+                      session,
+                      isGeoJson: false,
+                    ),
+                    onExportGeoJson: () => _exportSession(
+                      context,
+                      session,
+                      isGeoJson: true,
+                    ),
                     onDelete: () => _confirmDelete(context, session),
                   ),
                   const SizedBox(height: 12),
@@ -133,44 +230,155 @@ class HistoryScreen extends StatelessWidget {
     );
   }
 
-  Future<void> _exportJsonl(BuildContext context, RideSession session) async {
+  Future<void> _pickExportFolder(BuildContext context) async {
     final messenger = ScaffoldMessenger.of(context);
-    try {
-      final file = await controller.exporter.exportSessionJsonl(session);
+    final picked = await controller.pickExportDirectory();
+    if (picked != null) {
       messenger.showSnackBar(
-        SnackBar(content: Text('Exported JSONL: ${file.path}')),
-      );
-      await SharePlus.instance.share(
-        ShareParams(
-          files: [XFile(file.path)],
-          subject: 'MyRide Telemetry JSONL (${session.id.substring(0, 8)})',
-          text: 'High-frequency IMU & GPS telemetry exported from MyRide.',
-        ),
-      );
-    } catch (e) {
-      messenger.showSnackBar(
-        SnackBar(content: Text('JSONL export failed: $e')),
+        SnackBar(content: Text('Export folder set to: ${picked.displayName}')),
       );
     }
   }
 
-  Future<void> _exportGeoJson(BuildContext context, RideSession session) async {
+  Future<void> _exportSession(
+    BuildContext context,
+    RideSession session, {
+    required bool isGeoJson,
+  }) async {
     final messenger = ScaffoldMessenger.of(context);
+    final formatName = isGeoJson ? 'OSM GeoJSON' : 'JSONL';
+    final mimeType =
+        isGeoJson ? 'application/geo+json' : 'application/x-ndjson';
+
     try {
-      final file = await controller.exporter.exportSessionGeoJson(session);
-      messenger.showSnackBar(
-        SnackBar(content: Text('Exported OSM GeoJSON: ${file.path}')),
-      );
-      await SharePlus.instance.share(
-        ShareParams(
-          files: [XFile(file.path)],
-          subject: 'MyRide OSM Route GeoJSON (${session.id.substring(0, 8)})',
-          text: 'OpenStreetMap-ready GeoJSON route & pothole markers from MyRide.',
+      final file = isGeoJson
+          ? await controller.exporter.exportSessionGeoJson(session)
+          : await controller.exporter.exportSessionJsonl(session);
+      final fileName = p.basename(file.path);
+
+      if (!context.mounted) return;
+
+      // If user already chose an export folder, save straight into it!
+      if (controller.settings.exportDirectoryUri != null) {
+        final savedUri = await controller.saveFileToSelectedExportDirectory(
+          sourceFilePath: file.path,
+          fileName: fileName,
+          mimeType: mimeType,
+        );
+        if (savedUri != null) {
+          final folderName =
+              controller.settings.exportDirectoryLabel ?? 'selected folder';
+          messenger.showSnackBar(
+            SnackBar(
+              content: Text('Saved $fileName to $folderName'),
+              action: SnackBarAction(
+                label: 'Share',
+                onPressed: () {
+                  SharePlus.instance.share(
+                    ShareParams(
+                      files: [XFile(file.path)],
+                      subject: 'MyRide $formatName',
+                    ),
+                  );
+                },
+              ),
+            ),
+          );
+          return;
+        }
+      }
+
+      // Otherwise let the user pick a directory right now or share directly!
+      if (!context.mounted) return;
+      final choice = await showModalBottomSheet<String>(
+        context: context,
+        showDragHandle: true,
+        builder: (ctx) => SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Export $formatName',
+                  style: Theme.of(ctx).textTheme.headlineSmall,
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  fileName,
+                  style: Theme.of(ctx).textTheme.bodySmall?.copyWith(
+                        color: Theme.of(ctx).colorScheme.onSurfaceVariant,
+                      ),
+                ),
+                const SizedBox(height: 16),
+                ListTile(
+                  leading: const Icon(Icons.create_new_folder_rounded),
+                  title: const Text('Choose Folder & Save'),
+                  subtitle: const Text(
+                    'Pick a folder on your phone (remembered for future exports)',
+                  ),
+                  onTap: () => Navigator.of(ctx).pop('pick_folder'),
+                ),
+                ListTile(
+                  leading: const Icon(Icons.share_rounded),
+                  title: const Text('Share File'),
+                  subtitle: const Text(
+                    'Send via Android Share Sheet (Drive, Files, etc.)',
+                  ),
+                  onTap: () => Navigator.of(ctx).pop('share'),
+                ),
+                ListTile(
+                  leading: const Icon(Icons.save_alt_rounded),
+                  title: const Text('Keep in Default App Folder'),
+                  subtitle: Text(
+                    file.path,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  onTap: () => Navigator.of(ctx).pop('default'),
+                ),
+              ],
+            ),
+          ),
         ),
       );
+
+      if (choice == 'pick_folder') {
+        final picked = await controller.pickExportDirectory();
+        if (picked != null) {
+          final savedUri = await controller.saveFileToSelectedExportDirectory(
+            sourceFilePath: file.path,
+            fileName: fileName,
+            mimeType: mimeType,
+          );
+          if (savedUri != null) {
+            messenger.showSnackBar(
+              SnackBar(
+                content: Text('Saved $fileName to ${picked.displayName}'),
+              ),
+            );
+            return;
+          }
+        }
+      } else if (choice == 'share') {
+        await SharePlus.instance.share(
+          ShareParams(
+            files: [XFile(file.path)],
+            subject: 'MyRide $formatName (${session.id.substring(0, 8)})',
+            text: isGeoJson
+                ? 'OpenStreetMap-ready GeoJSON route & pothole markers from MyRide.'
+                : 'High-frequency IMU & GPS telemetry exported from MyRide.',
+          ),
+        );
+      } else if (choice == 'default') {
+        messenger.showSnackBar(
+          SnackBar(content: Text('Saved to ${file.path}')),
+        );
+      }
     } catch (e) {
       messenger.showSnackBar(
-        SnackBar(content: Text('GeoJSON export failed: $e')),
+        SnackBar(content: Text('$formatName export failed: $e')),
       );
     }
   }

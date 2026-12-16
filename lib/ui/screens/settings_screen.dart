@@ -43,14 +43,27 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final isRecording = controller.telemetry.isRecording;
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
+    final isLandscape =
+        MediaQuery.of(context).orientation == Orientation.landscape;
 
     return CustomScrollView(
       slivers: [
-        const SliverAppBar.large(
-          title: Text('Settings'),
-        ),
+        if (isLandscape)
+          const SliverAppBar(
+            floating: true,
+            title: Text('Settings'),
+          )
+        else
+          const SliverAppBar.large(
+            title: Text('Settings'),
+          ),
         SliverPadding(
-          padding: const EdgeInsets.fromLTRB(16, 4, 16, 32),
+          padding: EdgeInsets.fromLTRB(
+            isLandscape ? 24 : 16,
+            4,
+            isLandscape ? 24 : 16,
+            32,
+          ),
           sliver: SliverList(
             delegate: SliverChildListDelegate([
               if (isRecording) ...[
@@ -483,6 +496,40 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     value: settings.offlineMapMode
                         ? 'Phase 2 Active • Offline Mode'
                         : 'Phase 2 Active • Online + Local Cache',
+                  ),
+                  _InfoRow(
+                    label: 'Export Folder',
+                    value: settings.exportDirectoryLabel ??
+                        'Default app storage (not set)',
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      FilledButton.tonalIcon(
+                        onPressed: () async {
+                          final picked =
+                              await controller.pickExportDirectory();
+                          if (picked != null && context.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text(
+                                  'Export folder set to: ${picked.displayName}',
+                                ),
+                              ),
+                            );
+                          }
+                        },
+                        icon: const Icon(Icons.folder_open_rounded, size: 18),
+                        label: const Text('Choose Export Folder'),
+                      ),
+                      if (settings.exportDirectoryUri != null)
+                        TextButton(
+                          onPressed: controller.clearExportDirectory,
+                          child: const Text('Reset to Default'),
+                        ),
+                    ],
                   ),
                   if (inventory.sensors.isNotEmpty) ...[
                     const SizedBox(height: 8),

@@ -160,5 +160,51 @@ void main() {
       expect(est.gpsDeltaSpeedMps, closeTo(11.3, 0.3));
       expect(est.activeSpeedMps, equals(est.gpsDeltaSpeedMps));
     });
+
+    test('Raw accelerometer fallback computes speed without GPS or user_accelerometer and rejects vertical pothole spikes', () {
+      final estimator = SpeedEstimator(mode: SpeedSourceMode.fused);
+
+      // Phone held flat upright: gravity along +Z (~9.81 m/s²).
+      // First settle gravity estimate while stationary for 1s (50 Hz).
+      var tsUs = 1000000;
+      SpeedEstimate est = estimator.currentEstimate;
+      for (var i = 0; i < 50; i++) {
+        est = estimator.onAccelerometerSample(
+          x: 0.0,
+          y: 0.0,
+          z: 9.81,
+          timestampUs: tsUs,
+        );
+        tsUs += 20000;
+      }
+      expect(est.activeSpeedMps, closeTo(0.0, 0.1));
+
+      // Vertical pothole shock along Z should NOT create fake horizontal speed
+      for (var i = 0; i < 5; i++) {
+        est = estimator.onAccelerometerSample(
+          x: 0.0,
+          y: 0.0,
+          z: 18.0,
+          timestampUs: tsUs,
+        );
+        tsUs += 20000;
+      }
+      expect(est.activeSpeedMps, lessThan(0.5));
+
+      // Now accelerate forward along +Y (horizontal) at 2.2 m/s² with NO GPS fix!
+      for (var i = 0; i < 120; i++) {
+        est = estimator.onAccelerometerSample(
+          x: 0.0,
+          y: 2.2,
+          z: 9.81,
+          timestampUs: tsUs,
+        );
+        tsUs += 20000;
+      }
+
+      expect(est.activeSourceLabel, 'IMU Accel (No GPS)');
+      expect(est.activeSpeedMps, greaterThan(2.5));
+      expect(est.imuSpeedMps, greaterThan(2.5));
+    });
   });
 }

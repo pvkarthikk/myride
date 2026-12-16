@@ -9,6 +9,7 @@ import '../../models/ride_session.dart';
 import '../../models/sensor_type.dart';
 import '../../services/offline_tile_manager.dart';
 import '../../services/osm_map_service.dart';
+import '../../services/ride_quality_analyzer.dart';
 import '../../services/ride_recorder_controller.dart';
 
 class _SessionOverlayData {
@@ -16,11 +17,13 @@ class _SessionOverlayData {
     required this.session,
     required this.points,
     required this.events,
+    required this.gradedSegments,
   });
 
   final RideSession session;
   final List<LatLng> points;
   final List<RideEvent> events;
+  final List<RoadQualitySegment> gradedSegments;
 }
 
 class MapScreen extends StatefulWidget {
@@ -42,7 +45,8 @@ class _MapScreenState extends State<MapScreen> {
 
   final MapController _mapController = MapController();
   List<_SessionOverlayData> _overlays = const [];
-  String? _selectedSessionId;
+  OverallRideQuality? _overallQuality;
+  String? _selectedSessionId; // null => ALL recorded sessions!
   bool _loadingOverlays = false;
   bool _hasCenteredOnGps = false;
   RideEvent? _selectedEvent;
@@ -53,16 +57,15 @@ class _MapScreenState extends State<MapScreen> {
     _selectedSessionId = widget.focusedSessionId;
     widget.controller.addListener(_onControllerUpdated);
     widget.controller.tileManager.addListener(_onTileManagerUpdated);
-    _loadOverlays();
+    _loadOverlays(centerOnLoaded: _selectedSessionId != null);
   }
 
   @override
   void didUpdateWidget(covariant MapScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.focusedSessionId != oldWidget.focusedSessionId &&
-        widget.focusedSessionId != null) {
+    if (widget.focusedSessionId != oldWidget.focusedSessionId) {
       _selectedSessionId = widget.focusedSessionId;
-      _loadOverlays(centerOnSelected: true);
+      _loadOverlays(centerOnLoaded: true);
     }
   }
 
@@ -96,17 +99,23 @@ class _MapScreenState extends State<MapScreen> {
     setState(() {});
   }
 
-  Future<void> _loadOverlays({bool centerOnSelected = false}) async {
+  Future<void> _loadOverlays({bool centerOnLoaded = false}) async {
     if (_loadingOverlays) return;
     setState(() => _loadingOverlays = true);
 
     try {
-      final sessions = widget.controller.sessions;
+      // Fetch ALL recorded sessions (up to 1000) so the user can view overall
+      // ride quality across every session collected so far!
+      final allSessions =
+          await widget.controller.database.getSessions(limit: 1000);
       final targetSessions = _selectedSessionId != null
-          ? sessions.where((s) => s.id == _selectedSessionId).toList()
-          : sessions.take(5).toList();
+          ? allSessions.where((s) => s.id == _selectedSessionId).toList()
+          : allSessions;
 
       final loaded = <_SessionOverlayData>[];
+      final combinedEvents = <RideEvent>[];
+      final allPoints = <LatLng>[];
+
       for (final session in targetSessions) {
         final gpsSamples = await widget.controller.database
             .getSamplesForSession(
@@ -116,48 +125,78 @@ class _MapScreenState extends State<MapScreen> {
         final points = <LatLng>[];
         for (final s in gpsSamples) {
           if (s.v0 != null && s.v1 != null) {
-            points.add(LatLng(s.v0!, s.v1!));
+            final pt = LatLng(s.v0!, s.v1!);
+            points.add(pt);
+            allPoints.add(pt);
           }
         }
         final events =
             await widget.controller.database.getEventsForSession(session.id);
+        combinedEvents.addAll(events);
+        final gradedSegments = RideQualityAnalyzer.gradeRouteSegments(
+          routePoints: points,
+          events: events,
+        );
         loaded.add(
           _SessionOverlayData(
             session: session,
             points: points,
             events: events,
+            gradedSegments: gradedSegments,
           ),
         );
       }
 
-      if (!mounted) return;
-      setState(() => _overlays = loaded);
+      final quality = RideQualityAnalyzer.analyzeOverall(
+        sessions: targetSessions,
+        events: combinedEvents,
+      );
 
-      if (centerOnSelected && loaded.isNotEmpty) {
-        final pts = loaded.first.points;
-        if (pts.isNotEmpty) {
-          final bounds = LatLngBounds.fromPoints(pts);
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (!mounted) return;
-            try {
-              if (pts.length == 1) {
-                _mapController.move(pts.first, 16.0);
-              } else {
-                _mapController.fitCamera(
-                  CameraFit.bounds(
-                    bounds: bounds,
-                    padding: const EdgeInsets.all(48),
-                  ),
-                );
-              }
-            } catch (_) {}
-          });
-        }
+      if (!mounted) return;
+      setState(() {
+        _overlays = loaded;
+        _overallQuality = quality;
+      });
+
+      if (centerOnLoaded && allPoints.isNotEmpty) {
+        _fitPoints(allPoints);
       }
     } finally {
       if (mounted) {
         setState(() => _loadingOverlays = false);
       }
+    }
+  }
+
+  void _fitPoints(List<LatLng> points) {
+    if (points.isEmpty) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      try {
+        if (points.length == 1) {
+          _mapController.move(points.first, 16.0);
+        } else {
+          final bounds = LatLngBounds.fromPoints(points);
+          _mapController.fitCamera(
+            CameraFit.bounds(
+              bounds: bounds,
+              padding: const EdgeInsets.all(48),
+            ),
+          );
+        }
+      } catch (_) {}
+    });
+  }
+
+  void _fitAllLoadedRides() {
+    final pts = <LatLng>[
+      for (final o in _overlays) ...o.points,
+      ...widget.controller.telemetry.liveTrackPoints,
+    ];
+    if (pts.isEmpty) {
+      _centerOnCurrentLocation();
+    } else {
+      _fitPoints(pts);
     }
   }
 
@@ -187,12 +226,187 @@ class _MapScreenState extends State<MapScreen> {
     );
   }
 
+  Future<void> _openRideQualitySheet() async {
+    final quality = _overallQuality;
+    final allSessions =
+        await widget.controller.database.getSessions(limit: 1000);
+    if (!mounted) return;
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (ctx) {
+        final scheme = Theme.of(ctx).colorScheme;
+        final textTheme = Theme.of(ctx).textTheme;
+        final km = quality != null
+            ? (quality.totalDistanceMeters / 1000.0).toStringAsFixed(2)
+            : '0.00';
+
+        return DraggableScrollableSheet(
+          expand: false,
+          initialChildSize: 0.62,
+          maxChildSize: 0.9,
+          builder: (ctx, scrollController) => ListView(
+            controller: scrollController,
+            padding: const EdgeInsets.fromLTRB(20, 4, 20, 28),
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          _selectedSessionId == null
+                              ? 'Overall Ride Quality (All Rides)'
+                              : 'Focused Ride Quality',
+                          style: textTheme.headlineSmall,
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          'Road smoothness computed from potholes, auto bumps & distance',
+                          style: textTheme.bodySmall?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (quality != null)
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 8,
+                      ),
+                      decoration: BoxDecoration(
+                        color: _qualityColor(quality.score, scheme)
+                            .withValues(alpha: 0.18),
+                        borderRadius: BorderRadius.circular(18),
+                      ),
+                      child: Column(
+                        children: [
+                          Text(
+                            '${quality.score}',
+                            style: textTheme.headlineSmall?.copyWith(
+                              color: _qualityColor(quality.score, scheme),
+                              fontWeight: FontWeight.w900,
+                            ),
+                          ),
+                          Text(
+                            quality.ratingLabel,
+                            style: textTheme.labelSmall?.copyWith(
+                              color: _qualityColor(quality.score, scheme),
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                ],
+              ),
+              if (quality != null) ...[
+                const SizedBox(height: 16),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    Chip(
+                      avatar: const Icon(Icons.route_rounded, size: 16),
+                      label: Text('${quality.rideCount} rides • $km km'),
+                    ),
+                    Chip(
+                      avatar: const Icon(Icons.warning_rounded, size: 16),
+                      label: Text('${quality.manualPotholeCount} potholes'),
+                    ),
+                    Chip(
+                      avatar: const Icon(Icons.vibration_rounded, size: 16),
+                      label: Text('${quality.autoBumpCount} auto bumps'),
+                    ),
+                    if (quality.avgSeverityG > 0)
+                      Chip(
+                        label: Text(
+                          'Avg shock ${quality.avgSeverityG.toStringAsFixed(2)} G',
+                        ),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                // Route color legend
+                Row(
+                  children: [
+                    _LegendDot(color: Colors.green.shade600, label: 'Smooth'),
+                    const SizedBox(width: 14),
+                    _LegendDot(color: Colors.amber.shade700, label: 'Moderate'),
+                    const SizedBox(width: 14),
+                    _LegendDot(color: Colors.red.shade600, label: 'Pothole / Rough'),
+                  ],
+                ),
+              ],
+              const SizedBox(height: 16),
+              Row(
+                children: [
+                  Expanded(
+                    child: FilledButton.tonalIcon(
+                      onPressed: () {
+                        Navigator.of(ctx).pop();
+                        _fitAllLoadedRides();
+                      },
+                      icon: const Icon(Icons.fit_screen_rounded),
+                      label: const Text('Fit Routes on Map'),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 16),
+              Text('Filter Sessions on Map', style: textTheme.titleMedium),
+              const SizedBox(height: 8),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.all_inclusive_rounded),
+                title: Text('All Recorded Rides (${allSessions.length})'),
+                subtitle: const Text('Combine every session for overall map quality'),
+                trailing: _selectedSessionId == null
+                    ? Icon(Icons.check_circle_rounded, color: scheme.primary)
+                    : null,
+                onTap: () {
+                  Navigator.of(ctx).pop();
+                  setState(() => _selectedSessionId = null);
+                  _loadOverlays(centerOnLoaded: true);
+                },
+              ),
+              for (final s in allSessions)
+                ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.timeline_rounded),
+                  title: Text(DateFormat.yMMMd().add_jm().format(s.startedAt)),
+                  subtitle: Text(
+                    '${(s.distanceMeters / 1000.0).toStringAsFixed(2)} km • ${s.eventCount} road events',
+                  ),
+                  trailing: _selectedSessionId == s.id
+                      ? Icon(Icons.check_circle_rounded, color: scheme.primary)
+                      : null,
+                  onTap: () {
+                    Navigator.of(ctx).pop();
+                    setState(() => _selectedSessionId = s.id);
+                    _loadOverlays(centerOnLoaded: true);
+                  },
+                ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
   Future<void> _openDownloadSheet() async {
     final settings = widget.controller.settings;
     if (settings.offlineMapMode) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('Turn off Offline Mode first to download new map areas.'),
+          content:
+              Text('Turn off Offline Mode first to download new map areas.'),
         ),
       );
       return;
@@ -239,7 +453,7 @@ class _MapScreenState extends State<MapScreen> {
           final scheme = Theme.of(ctx).colorScheme;
           final textTheme = Theme.of(ctx).textTheme;
 
-          return Padding(
+          return SingleChildScrollView(
             padding: EdgeInsets.fromLTRB(
               20,
               4,
@@ -537,6 +751,18 @@ class _MapScreenState extends State<MapScreen> {
     );
   }
 
+  static Color _segmentColor(RoadSegmentGrade grade) => switch (grade) {
+        RoadSegmentGrade.smooth => Colors.green.shade600,
+        RoadSegmentGrade.moderate => Colors.amber.shade700,
+        RoadSegmentGrade.rough => Colors.red.shade600,
+      };
+
+  static Color _qualityColor(int score, ColorScheme scheme) {
+    if (score >= 80) return Colors.green.shade600;
+    if (score >= 55) return Colors.amber.shade800;
+    return scheme.error;
+  }
+
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
@@ -545,6 +771,7 @@ class _MapScreenState extends State<MapScreen> {
     final telemetry = widget.controller.telemetry;
     final tileManager = widget.controller.tileManager;
     final activeDownload = tileManager.activeDownload;
+    final quality = _overallQuality;
 
     final initialCenter = telemetry.hasGpsFix
         ? LatLng(telemetry.latitude!, telemetry.longitude!)
@@ -554,11 +781,11 @@ class _MapScreenState extends State<MapScreen> {
 
     final polylines = <Polyline>[
       for (final overlay in _overlays)
-        if (overlay.points.length >= 2)
+        for (final seg in overlay.gradedSegments)
           Polyline(
-            points: overlay.points,
-            strokeWidth: 4.5,
-            color: scheme.secondary.withValues(alpha: 0.8),
+            points: seg.points,
+            strokeWidth: 4.8,
+            color: _segmentColor(seg.grade).withValues(alpha: 0.88),
           ),
       if (telemetry.liveTrackPoints.length >= 2)
         Polyline(
@@ -678,12 +905,13 @@ class _MapScreenState extends State<MapScreen> {
             ],
           ),
 
-          // Top expressive status & offline mode overlay bar
+          // Top expressive status, offline mode, and ride quality pills
           SafeArea(
             child: Padding(
               padding: const EdgeInsets.fromLTRB(12, 10, 12, 0),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Row(
                     children: [
@@ -774,6 +1002,54 @@ class _MapScreenState extends State<MapScreen> {
                       ),
                     ],
                   ),
+                  const SizedBox(height: 8),
+                  // Overall Ride Quality & All-Sessions Filter Pill
+                  Material(
+                    elevation: 3,
+                    color: scheme.surface.withValues(alpha: 0.94),
+                    shape: const StadiumBorder(),
+                    clipBehavior: Clip.antiAlias,
+                    child: InkWell(
+                      onTap: _openRideQualitySheet,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 8,
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.insights_rounded,
+                              size: 18,
+                              color: quality != null
+                                  ? _qualityColor(quality.score, scheme)
+                                  : scheme.primary,
+                            ),
+                            const SizedBox(width: 8),
+                            Flexible(
+                              child: Text(
+                                quality == null
+                                    ? 'All Rides Quality'
+                                    : '${_selectedSessionId == null ? 'All Rides (${quality.rideCount})' : '1 Ride'} • Quality ${quality.score}/100 (${quality.ratingLabel})',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: textTheme.labelMedium?.copyWith(
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 4),
+                            Icon(
+                              Icons.expand_more_rounded,
+                              size: 18,
+                              color: scheme.onSurfaceVariant,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
                   if (activeDownload != null) ...[
                     const SizedBox(height: 10),
                     Material(
@@ -854,12 +1130,13 @@ class _MapScreenState extends State<MapScreen> {
                   child: Row(
                     children: [
                       CircleAvatar(
-                        backgroundColor:
-                            _selectedEvent!.eventType == RideEvent.typePotholeManual
-                                ? scheme.errorContainer
-                                : scheme.tertiaryContainer,
+                        backgroundColor: _selectedEvent!.eventType ==
+                                RideEvent.typePotholeManual
+                            ? scheme.errorContainer
+                            : scheme.tertiaryContainer,
                         child: Icon(
-                          _selectedEvent!.eventType == RideEvent.typePotholeManual
+                          _selectedEvent!.eventType ==
+                                  RideEvent.typePotholeManual
                               ? Icons.warning_rounded
                               : Icons.vibration_rounded,
                           color: _selectedEvent!.eventType ==
@@ -905,7 +1182,7 @@ class _MapScreenState extends State<MapScreen> {
               ),
             ),
 
-          // Floating action controls (center GPS, reload rides, download offline map)
+          // Floating action controls
           Positioned(
             right: 14,
             bottom: _selectedEvent != null ? 116 : 16,
@@ -914,9 +1191,16 @@ class _MapScreenState extends State<MapScreen> {
               mainAxisSize: MainAxisSize.min,
               children: [
                 FloatingActionButton.small(
+                  heroTag: 'map_fit_all',
+                  tooltip: 'Fit all recorded rides',
+                  onPressed: _fitAllLoadedRides,
+                  child: const Icon(Icons.fit_screen_rounded),
+                ),
+                const SizedBox(height: 8),
+                FloatingActionButton.small(
                   heroTag: 'map_refresh_rides',
-                  tooltip: 'Refresh recorded rides on map',
-                  onPressed: () => _loadOverlays(centerOnSelected: false),
+                  tooltip: 'Reload all rides on map',
+                  onPressed: () => _loadOverlays(centerOnLoaded: false),
                   child: _loadingOverlays
                       ? const SizedBox(
                           width: 18,
@@ -925,7 +1209,7 @@ class _MapScreenState extends State<MapScreen> {
                         )
                       : const Icon(Icons.layers_rounded),
                 ),
-                const SizedBox(height: 10),
+                const SizedBox(height: 8),
                 FloatingActionButton.small(
                   heroTag: 'map_center_gps',
                   tooltip: 'Center on my location',
@@ -952,5 +1236,32 @@ class _MapScreenState extends State<MapScreen> {
     if (bytes < 1024) return '$bytes B';
     if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
     return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+  }
+}
+
+class _LegendDot extends StatelessWidget {
+  const _LegendDot({required this.color, required this.label});
+  final Color color;
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          width: 12,
+          height: 12,
+          decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+        ),
+        const SizedBox(width: 5),
+        Text(
+          label,
+          style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                fontWeight: FontWeight.w700,
+              ),
+        ),
+      ],
+    );
   }
 }

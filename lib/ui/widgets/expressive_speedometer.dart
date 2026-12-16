@@ -25,6 +25,7 @@ class ExpressiveSpeedometer extends StatelessWidget {
     this.gpsAccuracyMeters,
     this.elapsed = Duration.zero,
     this.battery,
+    this.compact = false,
   });
 
   final double speedMps;
@@ -40,6 +41,7 @@ class ExpressiveSpeedometer extends StatelessWidget {
   final double? gpsAccuracyMeters;
   final Duration elapsed;
   final BatteryStatus? battery;
+  final bool compact;
 
   @override
   Widget build(BuildContext context) {
@@ -71,10 +73,15 @@ class ExpressiveSpeedometer extends StatelessWidget {
     return AnimatedContainer(
       duration: const Duration(milliseconds: 450),
       curve: Curves.easeOutCubic,
-      padding: const EdgeInsets.fromLTRB(20, 20, 20, 18),
+      padding: EdgeInsets.fromLTRB(
+        compact ? 14 : 20,
+        compact ? 12 : 20,
+        compact ? 14 : 20,
+        compact ? 12 : 18,
+      ),
       decoration: BoxDecoration(
         color: containerColor,
-        borderRadius: BorderRadius.circular(34),
+        borderRadius: BorderRadius.circular(compact ? 28 : 34),
         border: Border.all(
           color: isRecording
               ? scheme.primary.withValues(alpha: 0.45)
@@ -135,10 +142,10 @@ class ExpressiveSpeedometer extends StatelessWidget {
               ),
             ],
           ),
-          const SizedBox(height: 10),
+          SizedBox(height: compact ? 4 : 10),
           SizedBox(
-            height: 214,
-            width: 240,
+            height: compact ? 168 : 214,
+            width: compact ? 196 : 240,
             child: TweenAnimationBuilder<double>(
               tween: Tween<double>(
                 end: (currentSpeed / maxDialSpeed).clamp(0.0, 1.0),
@@ -160,14 +167,14 @@ class ExpressiveSpeedometer extends StatelessWidget {
               },
               child: Center(
                 child: Padding(
-                  padding: const EdgeInsets.only(top: 18),
+                  padding: EdgeInsets.only(top: compact ? 12 : 18),
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       Text(
                         currentSpeed.toStringAsFixed(0),
                         style: textTheme.displayLarge?.copyWith(
-                          fontSize: 64,
+                          fontSize: compact ? 48 : 64,
                           height: 1.0,
                           color: scheme.onSurface,
                         ),
@@ -215,11 +222,15 @@ class ExpressiveSpeedometer extends StatelessWidget {
                                   color: scheme.onSecondaryContainer,
                                 ),
                                 const SizedBox(width: 4),
-                                Text(
-                                  speedEstimate.activeSourceLabel,
-                                  style: textTheme.labelSmall?.copyWith(
-                                    fontWeight: FontWeight.w800,
-                                    color: scheme.onSecondaryContainer,
+                                Flexible(
+                                  child: Text(
+                                    speedEstimate.activeSourceLabel,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: textTheme.labelSmall?.copyWith(
+                                      fontWeight: FontWeight.w800,
+                                      color: scheme.onSecondaryContainer,
+                                    ),
                                   ),
                                 ),
                               ],

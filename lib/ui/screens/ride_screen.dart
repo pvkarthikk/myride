@@ -24,6 +24,185 @@ class RideScreen extends StatelessWidget {
     final telemetry = controller.telemetry;
     final settings = controller.settings;
     final offlineRegionsCount = controller.tileManager.regions.length;
+    final isLandscape =
+        MediaQuery.of(context).orientation == Orientation.landscape;
+
+    final speedometer = ExpressiveSpeedometer(
+      speedMps: telemetry.currentSpeedMps,
+      maxSpeedMps: telemetry.maxSpeedMps,
+      avgSpeedMps: telemetry.avgSpeedMps,
+      distanceMeters: telemetry.distanceMeters,
+      speedUnit: settings.speedUnit,
+      isRecording: telemetry.isRecording,
+      hasGpsFix: telemetry.hasGpsFix,
+      speedEstimate: telemetry.speedEstimate,
+      onCycleSpeedSource: controller.cycleSpeedSourceMode,
+      onZeroImu: controller.zeroImuSpeed,
+      gpsAccuracyMeters: telemetry.gpsAccuracyMeters,
+      elapsed: telemetry.elapsed,
+      battery: telemetry.battery,
+      compact: isLandscape,
+    );
+
+    final recordControls = MorphingRecordControls(
+      isRecording: telemetry.isRecording,
+      isBusy: controller.isBusy,
+      eventCount: telemetry.eventCount,
+      onStart: () => controller.startRide(),
+      onStop: () => controller.stopRide(),
+      onFlagPothole: () {
+        controller.flagManualPothole();
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Pothole flagged at current timestamp & GPS'),
+            duration: Duration(milliseconds: 1400),
+          ),
+        );
+      },
+    );
+
+    final mapQuickCard = Material(
+      color: scheme.surfaceContainerLow,
+      borderRadius: BorderRadius.circular(24),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onOpenMap,
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: settings.offlineMapMode
+                      ? scheme.tertiaryContainer
+                      : scheme.primaryContainer,
+                  borderRadius: BorderRadius.circular(16),
+                ),
+                child: Icon(
+                  settings.offlineMapMode
+                      ? Icons.cloud_off_rounded
+                      : Icons.map_rounded,
+                  color: settings.offlineMapMode
+                      ? scheme.onTertiaryContainer
+                      : scheme.onPrimaryContainer,
+                ),
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      settings.offlineMapMode
+                          ? 'OpenStreetMap • Offline Mode Active'
+                          : 'OpenStreetMap • All Rides & Quality',
+                      style: textTheme.titleSmall?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      offlineRegionsCount > 0
+                          ? '$offlineRegionsCount offline area${offlineRegionsCount == 1 ? '' : 's'} saved. Tap to view overall ride quality.'
+                          : 'Tap to view all rides, road quality heatmap & offline map downloads.',
+                      style: textTheme.bodySmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Icon(
+                Icons.chevron_right_rounded,
+                color: scheme.onSurfaceVariant,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    if (isLandscape) {
+      return SafeArea(
+        left: false,
+        child: Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+              child: Row(
+                children: [
+                  Text('MyRide', style: textTheme.titleLarge),
+                  const Spacer(),
+                  ActionChip(
+                    avatar: Icon(
+                      Icons.two_wheeler_rounded,
+                      size: 16,
+                      color: scheme.onSecondaryContainer,
+                    ),
+                    label: Text(
+                      '${settings.vehicleType.label} • ${settings.imuSamplingHz}Hz',
+                      style: textTheme.labelMedium?.copyWith(
+                        color: scheme.onSecondaryContainer,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    backgroundColor: scheme.secondaryContainer,
+                    onPressed: onOpenSettings,
+                  ),
+                ],
+              ),
+            ),
+            if (controller.bannerMessage != null)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
+                child: _BannerCard(
+                  message: controller.bannerMessage!,
+                  isError: controller.bannerIsError,
+                  onDismiss: controller.clearBanner,
+                ),
+              ),
+            Expanded(
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    flex: 11,
+                    child: SingleChildScrollView(
+                      padding: const EdgeInsets.fromLTRB(16, 4, 8, 16),
+                      child: Column(
+                        children: [
+                          speedometer,
+                          const SizedBox(height: 12),
+                          recordControls,
+                        ],
+                      ),
+                    ),
+                  ),
+                  Expanded(
+                    flex: 10,
+                    child: SingleChildScrollView(
+                      padding: const EdgeInsets.fromLTRB(8, 4, 16, 16),
+                      child: Column(
+                        children: [
+                          LiveSensorGrid(
+                            telemetry: telemetry,
+                            enabledSensors: settings.enabledSensors,
+                            bumpThresholdG: settings.bumpThresholdG,
+                          ),
+                          const SizedBox(height: 12),
+                          mapQuickCard,
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      );
+    }
 
     return CustomScrollView(
       slivers: [
@@ -64,38 +243,9 @@ class RideScreen extends StatelessWidget {
                 ),
                 const SizedBox(height: 14),
               ],
-              ExpressiveSpeedometer(
-                speedMps: telemetry.currentSpeedMps,
-                maxSpeedMps: telemetry.maxSpeedMps,
-                avgSpeedMps: telemetry.avgSpeedMps,
-                distanceMeters: telemetry.distanceMeters,
-                speedUnit: settings.speedUnit,
-                isRecording: telemetry.isRecording,
-                hasGpsFix: telemetry.hasGpsFix,
-                speedEstimate: telemetry.speedEstimate,
-                onCycleSpeedSource: controller.cycleSpeedSourceMode,
-                onZeroImu: controller.zeroImuSpeed,
-                gpsAccuracyMeters: telemetry.gpsAccuracyMeters,
-                elapsed: telemetry.elapsed,
-                battery: telemetry.battery,
-              ),
+              speedometer,
               const SizedBox(height: 16),
-              MorphingRecordControls(
-                isRecording: telemetry.isRecording,
-                isBusy: controller.isBusy,
-                eventCount: telemetry.eventCount,
-                onStart: () => controller.startRide(),
-                onStop: () => controller.stopRide(),
-                onFlagPothole: () {
-                  controller.flagManualPothole();
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(
-                      content: Text('Pothole flagged at current timestamp & GPS'),
-                      duration: Duration(milliseconds: 1400),
-                    ),
-                  );
-                },
-              ),
+              recordControls,
               const SizedBox(height: 20),
               LiveSensorGrid(
                 telemetry: telemetry,
@@ -103,68 +253,7 @@ class RideScreen extends StatelessWidget {
                 bumpThresholdG: settings.bumpThresholdG,
               ),
               const SizedBox(height: 16),
-              // Interactive OpenStreetMap & Offline Mode Quick Card
-              Material(
-                color: scheme.surfaceContainerLow,
-                borderRadius: BorderRadius.circular(24),
-                clipBehavior: Clip.antiAlias,
-                child: InkWell(
-                  onTap: onOpenMap,
-                  child: Padding(
-                    padding: const EdgeInsets.all(16),
-                    child: Row(
-                      children: [
-                        Container(
-                          padding: const EdgeInsets.all(10),
-                          decoration: BoxDecoration(
-                            color: settings.offlineMapMode
-                                ? scheme.tertiaryContainer
-                                : scheme.primaryContainer,
-                            borderRadius: BorderRadius.circular(16),
-                          ),
-                          child: Icon(
-                            settings.offlineMapMode
-                                ? Icons.cloud_off_rounded
-                                : Icons.map_rounded,
-                            color: settings.offlineMapMode
-                                ? scheme.onTertiaryContainer
-                                : scheme.onPrimaryContainer,
-                          ),
-                        ),
-                        const SizedBox(width: 14),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                settings.offlineMapMode
-                                    ? 'OpenStreetMap • Offline Mode Active'
-                                    : 'OpenStreetMap • Live & Offline Maps',
-                                style: textTheme.titleSmall?.copyWith(
-                                  fontWeight: FontWeight.w700,
-                                ),
-                              ),
-                              const SizedBox(height: 2),
-                              Text(
-                                offlineRegionsCount > 0
-                                    ? '$offlineRegionsCount offline map area${offlineRegionsCount == 1 ? '' : 's'} saved. Tap to view routes & potholes.'
-                                    : 'Tap to view potholes on OpenStreetMap or download regions for offline riding.',
-                                style: textTheme.bodySmall?.copyWith(
-                                  color: scheme.onSurfaceVariant,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        Icon(
-                          Icons.chevron_right_rounded,
-                          color: scheme.onSurfaceVariant,
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
+              mapQuickCard,
             ]),
           ),
         ),
